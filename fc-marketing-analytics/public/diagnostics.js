@@ -1,2 +1,1 @@
-const $=id=>document.getElementById(id);
-$('f').addEventListener('submit',async e=>{e.preventDefault();$('out').textContent='Consultando…';try{const r=await fetch('/api/diagnostics',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+$('key').value},body:JSON.stringify({action:$('action').value,account_id:$('account').value,since:$('since').value,until:$('until').value}),cache:'no-store'});$('out').textContent=JSON.stringify(await r.json(),null,2)}catch{$('out').textContent='Não foi possível consultar o serviço.'}});
+// Desativado em v0.2.0. Não há autenticação por senha.
