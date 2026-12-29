@@ -60,3 +60,14 @@ test('carteira cifrada e vinculada ao operador',()=>{
   process.env.MCP_OAUTH_ALLOWED_SUB='outro';
   assert.throws(()=>portfolio('open',payload));
 });
+
+test('status web não expõe credenciais e exige o domínio exato',async()=>{
+  Object.assign(process.env,{WEB_ORIGIN:'https://example.org',WEB_CLIENT_ID:'test',MCP_OAUTH_ISSUER:'https://issuer.example/',MCP_RESOURCE_URL:'https://example.org/mcp',MCP_OAUTH_JWKS_URL:'https://issuer.example/keys',MCP_OAUTH_ALLOWED_SUB:'test'});
+  for(const [host,configured] of [['example.org',true],['wrong.example',false],['example.org',false]]){
+    if(host==='example.org'&&!configured) delete process.env.WEB_CLIENT_ID;
+    const r=res();
+    r.json=value=>assert.deepEqual(value,{configured});
+    await session({method:'GET',headers:{host},query:{action:'status'}},r);
+    assert.equal(r.code,200);
+  }
+});

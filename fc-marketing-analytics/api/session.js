@@ -20,8 +20,10 @@ export default async function session(req,res) {
     return redirect('/');
   }
   if(req.method!=='GET') return res.status(405).end();
-  if(!cfg || !client_id || !origin || !/^https:\/\/[a-z0-9.-]+$/.test(origin) ||
-     new URL(origin).host!==req.headers.host) return redirect('/?login=config');
+  const configured=!!(cfg && client_id && origin && /^https:\/\/[a-z0-9.-]+$/.test(origin) &&
+     new URL(origin).host===req.headers.host);
+  if(action==='status')return res.status(200).json({configured});
+  if(!configured)return redirect('/?login=config');
   const redirect_uri = origin+'/api/session';
   try {
     if(action==='login') {

@@ -13,14 +13,21 @@ const fmt=(v,k='')=>v==null?'—':v.toLocaleString('pt-BR',{maximumFractionDigit
 const money=v=>fmt(v,'money'),date=d=>d.split('-').reverse().join('/');
 const change=(a,b)=>b>0&&a!=null?((a>b?'+':'')+fmt((a/b-1)*100)+'%'):'Sem base';
 function toast(t){clearTimeout(timer);$('#toast').textContent=t;timer=setTimeout(()=>$('#toast').textContent='',3800)}
-function login(){
+function login(unavailable=false){
+  controller?.abort();
+  clearTimeout(timer);
+  $('#toast').textContent='';
   generation++; accounts=[];clients=[];report="";loaded=false;vault=false;editor.close();editor.innerHTML='';
-  const reason=new URLSearchParams(location.search).get('login');
-  app.innerHTML='<main class="login"><div>'+brand+'<h1>Marketing<br>Analytics<span class="accent">.</span></h1><p>Investimento e desempenho das suas contas Meta Ads e Google Ads em um só lugar.</p><a class="cta" href="/api/session?action=login">Entrar com Auth0 '+icon(10)+'</a><br><small>'+(reason==='config'?'Login web ainda não configurado neste domínio.':reason?'Acesso não autorizado. Tente entrar novamente.':'Acesso restrito · Somente leitura')+'</small></div><svg class="art" aria-hidden="true" viewBox="0 0 480 440">'+Array.from({length:44},(_,i)=>'<path d="M10 '+(390-i*3)+' C170 '+(420-i*8)+' 260 '+(135+i*6)+' 455 '+(18+i*6)+'" stroke="currentColor" opacity="'+(.35+i/75)+'" stroke-width="2" fill="none"/>').join('')+'</svg></main>';
+  const prompt=unavailable
+    ? '<p role="status" class="notice">O login com Auth0 ainda não foi configurado neste ambiente.</p><button class="cta" id="retry">Verificar novamente</button>'
+    : '<a class="cta" href="/api/session?action=login">Entrar com Auth0 '+icon(10)+'</a>';
+  const reason=unavailable?null:new URLSearchParams(location.search).get('login');
+  app.innerHTML='<main class="login"><div>'+brand+'<h1>Marketing<br>Analytics<span class="accent">.</span></h1><p>Investimento e desempenho das suas contas Meta Ads e Google Ads em um só lugar.</p>'+prompt+'<br><small>'+(reason==='config'?'Login web ainda não configurado neste domínio.':reason?'Acesso não autorizado. Tente entrar novamente.':'Acesso restrito · Somente leitura')+'</small></div><svg class="art" aria-hidden="true" viewBox="0 0 480 440">'+Array.from({length:44},(_,i)=>'<path d="M10 '+(390-i*3)+' C170 '+(420-i*8)+' 260 '+(135+i*6)+' 455 '+(18+i*6)+'" stroke="currentColor" opacity="'+(.35+i/75)+'" stroke-width="2" fill="none"/>').join('')+'</svg></main>';
 }
 async function api(action,data={},signal){
   const r=await fetch('/api/dashboard',{method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...data})});
-  if([401,403].includes(r.status)){login();throw Error()}
+  if(signal?.aborted)throw Error();
+  if([401,403].includes(r.status)){login(r.status===403);throw Error()}
   if(!r.ok)throw Error();
   return r.json();
 }
@@ -46,7 +53,19 @@ async function sync(discover=false){
   if(discover){
     app.innerHTML='<main role="status">Verificando contas autorizadas…</main>';
     try{
-      const [data]=await Promise.all([api('discover',{},signal),restore(signal).catch(()=>{if(!signal.aborted){loaded=true;toast('Carteira local indisponível. Dados temporários.')}})]);
+      const status=await fetch('/api/session?action=status',{signal,cache:'no-store'});
+      if(!status.ok)throw Error();
+      const {configured}=await status.json();
+      if(g!==generation)return;
+      if(!configured)return login(true);
+      const data=await api('discover',{},signal);
+      if(g!==generation)return;
+      try{await restore(signal)}
+      catch{
+        if(g!==generation||signal.aborted)return;
+        loaded=true;
+        toast('Não foi possível abrir a carteira deste navegador. Alterações serão temporárias.');
+      }
       if(g!==generation)return;
       warnings=data.filter(x=>x.error||x.truncated).map(x=>x.platform+(x.error?' indisponível':' com descoberta parcial'));
       accounts=data.flatMap(x=>(x.accounts||[]).map(a=>{
