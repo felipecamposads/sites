@@ -38,7 +38,6 @@ export async function previewRead(header,{action,id,platform,level,since,until,s
   const account_id=meta?normalizeAccountId(id):normalizeGoogleId(id);
   if(action==='finance'&&meta)return rpc(header,'get_account_balance',{account_id});
   if(action!=='metrics')throw Error();
-  range(since,until);
   if(level==='daily'){
     range(since,previousEnd);
     range(start,until);
@@ -47,6 +46,11 @@ export async function previewRead(header,{action,id,platform,level,since,until,s
     const read=(since,until)=>rpc(header,name,{account_id,since,until});
     const [old,now]=await Promise.all([read(since,previousEnd),read(start,until)]);
     return {periods:[old.rows,now.rows],truncated:!!(old.truncated||now.truncated)};
+  }
+  range(since,until);
+  if(level==='account'){
+    const {rows,truncated}=await rpc(header,meta?'generate_weekly_report':'get_google_account_insights',{account_id,since,until});
+    return {rows,truncated};
   }
   if(level!=='campaign'&&!(level==='ad'&&meta))throw Error();
   const name=!meta?'get_google_campaign_insights':level==='ad'?'get_ad_insights':'get_campaign_insights';

@@ -23,6 +23,8 @@ test('prévia delega a autorização ao MCP e restringe leituras',async t=>{
   assert.deepEqual(r.periods,[[],[]]);
   assert.equal(calls[2].params.name,'get_google_account_insights');
   assert.equal(calls[3].params.arguments.since,args.start);
+  await previewRead(auth,{...args,since:'2026-07-03',previousEnd:'2026-09-30',start:'2026-10-01',until:'2026-12-29'});
+  await assert.rejects(previewRead(auth,{...args,level:'account',since:'2025-01-01'}));
   await assert.rejects(previewRead(auth,{...args,level:'write'}));
   const res={setHeader(){},status(n){this.code=n;return this},json(v){this.result=v}};
   await session({method:'GET',headers:{host:new URL(process.env.WEB_ORIGIN).host},query:{action:'status'}},res);

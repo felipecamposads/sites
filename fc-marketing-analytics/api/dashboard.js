@@ -22,7 +22,7 @@ export default async function dashboard(req,res) {
     if(typeof id!=='string'||!['Google','Meta'].includes(platform)) return res.status(400).end();
     if(preview())return res.json(await previewRead(bearer(req),req.body));
     if(action==='finance'&&platform==='Meta') return res.json(await finance(id));
-    if(action!=='metrics'||!['daily','campaign','adset','ad'].includes(level)) return res.status(400).end();
+    if(action!=='metrics'||!['account','daily','campaign','adset','ad'].includes(level)) return res.status(400).end();
     range(since,until);
     const p=platform==='Meta'?await insights(id,since,until,level,req.body.report===true):
       await googleInsights(id,since,until,level,undefined,req.body.report===true);

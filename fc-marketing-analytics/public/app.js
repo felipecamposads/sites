@@ -1,5 +1,10 @@
 import {friday,buildGroups,compose,labels,setAction} from './report.js';
 import {metrics,period,shift,slice,total,ratio,signals} from './model.js';
+import {extract,aggregateMetrics} from './analysis.js';
+import {overview,reportPanel,explore} from './trends.js';
+import {planForm,planFields,getPace,financialCards,experiments,testForm,study,creativeView} from './operations.js';
+const opsKey='fc.ops.v3';
+let records={},dates=[],stored=null;
 const $=s=>document.querySelector(s), app=$('#app'), editor=$('#editor');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const titles=['Visão geral','Clientes','Financeiro','Campanhas','Inteligência','Relatórios'];
@@ -8,7 +13,7 @@ const icon=i=>'<svg width="19" height="19" aria-hidden="true" viewBox="0 0 24 24
 const brand='<div class="brand"><svg class="logo" width="30" height="30" viewBox="0 0 30 30" fill="currentColor" aria-hidden="true"><path d="M0 25 10 5h7L7 25zm10 0L20 5h7L17 25zm10 0 6-12h4l-6 12z"/></svg><span>FC Analytics</span></div>';
 const btn=(id,label,i)=>'<button class="link" id="'+id+'" title="'+label+'" aria-label="'+label+'">'+icon(i)+'<span>'+label+'</span></button>';
 const mobile=matchMedia('(max-width:850px)');
-let page=0, platform='', client='', mode='7',currency='BRL',level='campaign',day,p,accounts=[],clients=[],warnings=[],generation=0,busy=false,sort='spend',dir=-1,search='',timer,report='';
+let page=0, platform='', client='', mode='friday',currency='BRL',level='campaign',day,p,accounts=[],clients=[],warnings=[],generation=0,busy=false,sort='spend',dir=-1,search='',timer,report='';
 let compact=mobile.matches;
 const fmt=(v,k='')=>v==null?'—':v.toLocaleString('pt-BR',{maximumFractionDigits:2,...(['spend','cpc','cpl','cpm','cpa','money'].includes(k)?{style:'currency',currency}: {})})+(k==='ctr'?'%':k==='roas'?'×':'');
 const money=v=>fmt(v,'money'),date=d=>d.split('-').reverse().join('/');
@@ -18,7 +23,7 @@ function login(unavailable=false){
   controller?.abort();
   clearTimeout(timer);
   $('#toast').textContent='';
-  generation++; accounts=[];clients=[];report="";reportGroups=[];loaded=false;vault=false;editor.close();editor.innerHTML='';
+  generation++; accounts=[];clients=[];records={};dates=[];stored=null;report="";reportGroups=[];loaded=false;vault=false;editor.close();editor.innerHTML='';
   const prompt=unavailable
     ? '<p role="status" class="notice">O login com Auth0 ainda não foi configurado neste ambiente.</p><button class="cta" id="retry">Verificar novamente</button>'
     : '<a class="cta" href="/api/session?action=login">Entrar com Auth0 '+icon(10)+'</a>';
@@ -44,7 +49,14 @@ async function restore(signal){
   const data=await api('open',{payload:localStorage.getItem(storageKey)},signal);
   if(signal.aborted)return;
   vault=data.enabled;
-  clients=data.clients||[];
+  clients=Array.isArray(data.clients)?data.clients:[];
+  stored=localStorage.getItem(opsKey);
+  if(stored&&vault){
+    const state=await api('open',{payload:stored},signal);
+    if(signal.aborted)return;
+    if(state.clients?.version!==3)throw Error();
+    records=state.clients.accounts;
+  }
   loaded=true;
 }
 async function sync(discover=false){
@@ -67,7 +79,7 @@ async function sync(discover=false){
       try{await restore(signal)}
       catch{
         if(g!==generation||signal.aborted)return;
-        loaded=true;
+        vault=false;loaded=true;
         toast('Não foi possível abrir a carteira deste navegador. Alterações serão temporárias.');
       }
       if(g!==generation)return;
@@ -87,6 +99,15 @@ async function sync(discover=false){
     report='';reportGroups=[];
     if(!client){busy=false;render();return}
   }
+  const cache=new Map();
+  const read=(a,since,until)=>{
+    const key=[a.key,since,until].join('|');
+    if(!cache.has(key))cache.set(key,api('metrics',{id:a.id,platform:a.platform,since,until,level:'account'},signal).then(data=>{
+      if(data.truncated||!Array.isArray(data.rows))throw Error();
+      return aggregateMetrics(data.rows.map(x=>extract(x,a.platform)));
+    }));
+    return cache.get(key);
+  };
   const queue=filtered();
   if(!p||!queue.length){busy=false;render();return}
   let done=0;
@@ -94,15 +115,17 @@ async function sync(discover=false){
   const worker=async()=>{
     while(queue.length&&g===generation){
       const a=queue.shift(), params={platform:a.platform,id:a.id,since:p[0],until:p[2],start:p[1],previousEnd:p[3]?shift(p[0],p[3]-1):shift(p[1],-1),level:page===3?level:'daily'};
-      a.failed=false;a.finance=null;a.rows=[];a.now={};a.old={};
+      a.pacing=null;a.creatives=null;a.failed=false;a.finance=null;a.rows=[];a.now={};a.old={};
       try {
         if(page===5){
-          const read=async(since,until)=>{
+          const campaigns=async(since,until)=>{
             const data=await api('metrics',{platform:a.platform,id:a.id,level:'campaign',since,until,report:true},signal);
             if(data.truncated||!Array.isArray(data.rows))throw Error();
             return data.rows;
           };
-          const [current,previous]=await Promise.allSettled([read(p[1],p[2]),read(p[0],params.previousEnd)]);
+          const [current,previous,summary,prior]=await Promise.allSettled([campaigns(p[1],p[2]),campaigns(p[0],params.previousEnd),read(a,p[1],p[2]),read(a,p[0],params.previousEnd)]);
+          if(g!==generation)return;
+          a.summary=summary.value;a.prior=prior.value;
           if(g!==generation)return;
           a.current=current.value||[];
           a.previous=previous.value||[];
@@ -110,25 +133,39 @@ async function sync(discover=false){
           a.missingOld=previous.status==='rejected';
         }else{
         if(page===3)params.since=p[1];
-        const result=await api('metrics',params,signal);
+        const result=!aggregate&&page!==3&&Number(mode)>45?
+          await Promise.all([api('metrics',{...params,until:params.previousEnd},signal),api('metrics',{...params,since:p[1]},signal)]).then(([b,c])=>({rows:[...b.rows,...c.rows],truncated:b.truncated||c.truncated})):
+          await api('metrics',params,signal);
+        if(g!==generation)return;
         if(result.truncated)throw Error();
         if(result.periods){
-          const calc=rows=>total(rows.map(x=>metrics(x,a.platform)));
+          const calc=rows=>aggregateMetrics(rows.map(x=>extract(x,a.platform)));
           a.old=calc(result.periods[0]);
           a.now=calc(result.periods[1]);
         }else{
-        a.rows=result.rows.map(x=>metrics(x,a.platform));
-        if(page!==3){a.now=slice(a.rows,p);a.old=slice(a.rows,p,true)}
+        a.rows=result.rows.map(x=>extract(x,a.platform));
+        if(page!==3){a.now=aggregateMetrics(a.rows.filter(x=>x.date>=p[1]));a.old=slice(a.rows,p,true)}
         }
         }
       }catch{a.failed=true}
       if(g!==generation)return;
       if(page===2&&a.platform==='Meta')try{a.finance=await api('finance',params,signal)}catch{}
+      if(g!==generation)return;
+      if(page===2&&records[a.key]?.plan)a.pacing=await getPace(a,records[a.key].plan,day,read);
+      if(page===4&&filtered().length===1&&a.platform==='Meta')try{
+        const data=await api('metrics',{...params,since:p[1],level:'ad'},signal);
+        if(!data.truncated)a.creatives=data.rows;
+      }catch{}
       if(g===generation&&$('#progress'))$('#progress').textContent='Consultando contas… '+(++done)+' de '+filtered().length;
     }
   };
   await Promise.all(Array.from({length:Math.min(4,queue.length)},worker));
-  if(g===generation){busy=false;render()}
+  if(g===generation){
+    busy=false;render();
+    if(page===5&&$('#review-0'))explore(filtered(),p,day,read,signal).catch(()=>{
+      if(!signal.aborted)toast('Não foi possível concluir a análise diária.');
+    });
+  }
 }
 function select(id,label,options,current){
   return '<select id="'+id+'" aria-label="'+label+'">'+options.map(([k,v])=>'<option value="'+esc(k)+'" '+(current===k?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select>';
@@ -138,12 +175,20 @@ const panel=(title,body,action='')=>'<section class="panel"><div class="bar"><h2
 function render(){
   app.className=compact?'compact':'';
   const rows=filtered(), currencies=[...new Set(accounts.map(a=>a.currency))];
-  const choices=[['',page===5?'Selecione o cliente':'Todos os clientes'],...clients.map(c=>[c.id,c.name]),...accounts.filter(a=>!owner(a)).map(a=>[a.key,a.name+' · '+a.platform])];
+  const eligible=accounts.filter(a=>a.currency===currency&&(!platform||platform===a.platform));
+  const group=(label,items)=>items.length?'<optgroup label="'+label+'">'+items.sort((a,b)=>a.name.localeCompare(b.name,'pt-BR')).map(a=>{
+    const key=a.key||a.id;
+    return '<option value="'+esc(key)+'" '+(client===key?'selected':'')+'>'+esc(a.name)+'</option>';
+  }).join('')+'</optgroup>':'';
+  const choices='<div class="segmented" role="group" aria-label="Plataforma">'+['','Meta','Google'].map(k=>'<button data-platform="'+k+'" aria-pressed="'+(platform===k)+'">'+(k?k+' Ads':'Todas')+'</button>').join('')+'</div>'+
+    '<select id="client" aria-label="Cliente"><option value="">'+(page===5?'Selecione o cliente':'Todos os clientes')+'</option>'+
+    ['Meta','Google'].map(k=>group(k+' Ads',eligible.filter(a=>a.platform===k))).join('')+
+    group('Clientes vinculados',clients.filter(c=>eligible.some(a=>c.keys.includes(a.key))))+'</select>';
   const menu=titles.map((s,i)=>'<button data-page="'+i+'" title="'+s+'" aria-label="'+s+'" '+(page===i?'class="active" aria-current="page"':'')+'>'+icon(i)+'<span>'+s+'</span></button>').join('');
   const range=p?date(p[1])+' – '+date(p[2])+(page===3?'':'  ·  Comparado a '+date(p[0])+' – '+date(p[3]?shift(p[0],p[3]-1):shift(p[1],-1))):'Nenhum dia fechado neste mês.';
   app.innerHTML='<aside>'+brand+'<nav>'+menu+'</nav><footer>'+btn('theme','Alternar tema',8)+'<form method="post" action="/api/session?action=logout">'+btn('logout','Sair',9)+'</form></footer></aside><main><header class="bar"><div class="row"><button id="menu" aria-label="Alternar menu" aria-expanded="'+!compact+'">'+icon(6)+'</button><h1>'+titles[page]+'</h1></div><button class="row" id="refresh">'+icon(7)+' Atualizar</button></header><div class="filters">'+
-    select('client','Cliente',choices,client)+select('platform','Plataforma',[['','Todas as plataformas'],['Meta','Meta Ads'],['Google','Google Ads']],platform)+
-    select('mode','Período',[['friday','Relatório semanal · sex a qui'],['7','Últimos 7 dias'],['30','Últimos 30 dias'],['month','Mês até ontem'],['last','Mês anterior']],mode)+
+    choices+
+    select('mode','Período',[['friday','Relatório semanal · sex a qui'],['7','Últimos 7 dias'],['30','Últimos 30 dias'],['60','Últimos 60 dias'],['90','Últimos 3 meses · 90 dias'],['month','Mês atual · até ontem'],['last','Mês anterior']],mode)+
     (currencies.length>1?select('currency','Moeda',currencies.map(x=>[x,x||'Sem moeda']),currency):'')+
     (page===3?select('level','Nível',aggregate?[['campaign','Campanhas'],...(platform==='Meta'?[['ad','Anúncios']]:[])]:[['campaign','Campanhas'],['adset','Conjuntos / grupos'],['ad','Anúncios']],level):'')+'</div><div class="stack"><p>'+range+' · '+esc(currency||'Moeda ausente')+'</p>'+
     warnings.map(x=>'<p class="warn">'+x+'. Consulte novamente.</p>').join('')+
@@ -157,14 +202,17 @@ function content(rows){
   const list=n=>alerts.slice(0,n).map(([a,[,title,tip]])=>'<div class="notice"><button class="plain" data-account="'+esc(a.key)+'">'+esc(a.name)+' · '+a.platform+'</button><p class="warn">'+title+'</p><p>'+tip+'</p></div>').join('')||'<p class="notice">Sem alertas pelas regras atuais.</p>';
   const partial=rows.some(a=>a.failed)?'<p class="warn">Há consultas incompletas. Atualize antes de consolidar os resultados.</p>':'';
   if(page===3)return partial+grid()+'<small>Meta usa compras para conversões e a ação lead para leads. Google usa as conversões configuradas e o valor de conversão por custo. Compare apenas objetivos equivalentes. Alcance não é somado.</small>';
-  if(page===4)return panel('Prioridades · '+alerts.length,list(alerts.length))+'<small>O CPC sinaliza aumento a partir de 25% com pelo menos 30 cliques em cada período. Oportunidade quando o CTR cresce 20% ou mais sem alta de CPC e há 30 cliques atuais.</small>';
+  if(page===4)return partial+panel('Desempenho dos anúncios','<div id="creative">'+(rows.length!==1||rows[0].platform!=='Meta'?'<p>Selecione uma conta Meta Ads para comparar anúncios no período.</p>':rows[0].creatives?creativeView(rows[0],rows[0].creatives):'<p>Consulta de anúncios incompleta. Atualize ou reduza o período.</p>')+'</div>')+experiments(rows,records)+panel('Prioridades · '+alerts.length,list(alerts.length))+'<small>O CPC sinaliza aumento a partir de 25% com pelo menos 30 cliques em cada período. Oportunidade quando o CTR cresce 20% ou mais sem alta de CPC e há 30 cliques atuais.</small>';
   const now=total(rows.map(a=>a.now)),old=total(rows.map(a=>a.old));
   if(page===5)return reports(rows);
-  if(page===2)return partial+finance(rows);
+  if(page===2){
+    const plans=financialCards(rows,records,day);dates=plans.dates;
+    return partial+plans.html+finance(rows);
+  }
   return partial+'<div class="kpis">'+card('Investimento',money(now.spend),change(now.spend,old.spend)+' vs. anterior')+
     ['Meta','Google'].map(k=>{const r=rows.filter(a=>a.platform===k);return card('<span class="dot '+(k==='Meta'?'accent':'alt')+'">'+k+' Ads</span>',money(total(r.map(a=>a.now)).spend),r.length+' conta(s)')}).join('')+
     card('Contas conectadas',rows.length,rows.filter(a=>a.active).length+' ativas · '+rows.filter(a=>a.failed||a.blocked).length+' pendentes')+'</div><div class="split">'+(aggregate?comparison(rows):panel('Investimento diário','<div id="plot"></div><input type="range" id="cursor" aria-label="Dia do gráfico" min="0"><output id="point"></output>','<small>Por plataforma</small>'))+
-    panel('Atenção · '+alerts.length,list(3),'<button class="plain accent" data-page="4">Ver tudo →</button>')+'</div>'+grid()+'<small>— indica dado indisponível. Totais usam as linhas retornadas. Dias sem registros ficam em branco. CTR e CPC usam todos os cliques da plataforma.</small>';
+    panel('Atenção · '+alerts.length,list(3),'<button class="plain accent" data-page="4">Ver tudo →</button>')+'</div>'+overview(rows,currency)+grid()+'<small>— indica dado indisponível. Totais usam as linhas retornadas. Dias sem registros ficam em branco. CTR e CPC usam todos os cliques da plataforma.</small>';
 }
 function comparison(rows){
   const groups=['Meta','Google'].map(k=>({k,rows:rows.filter(a=>a.platform===k)})).filter(g=>g.rows.length);
@@ -237,8 +285,8 @@ function fill(){
 }
 function customers(rows){
   return panel('Carteira de clientes','<p>'+(vault?'Carteira criptografada neste navegador.':'Dados temporários até sair ou recarregar.')+'</p>'+
-    clients.filter(c=>!client||c.id===client).map(c=>'<div class="notice"><div class="bar"><button class="plain accent" data-account="'+c.id+'">'+esc(c.name)+'</button><button data-edit="'+c.id+'">Editar</button></div><p>'+c.keys.length+' conta(s) · Meta mensal '+esc(c.currency)+' '+fmt(c.goal)+'</p><p>'+esc(c.note)+'</p></div>').join(''),'<button class="primary" data-edit="">Novo cliente</button>')+
-    panel('Contas descobertas',rows.map(a=>'<div class="notice"><button class="plain" data-account="'+esc(a.key)+'">'+esc(a.name)+' · '+a.platform+'</button><p>'+esc(owner(a)?.name||'Sem vínculo')+' · '+(a.active?'Ativa':a.blocked?'Revisar status':'Status indisponível')+' · '+money(amount(a))+'</p></div>').join('')||'<p>Sem contas neste filtro.</p>');
+    clients.filter(c=>(!client||c.id===client||c.keys.includes(client))&&(!platform||rows.some(a=>c.keys.includes(a.key)))).map(c=>'<div class="notice"><div class="bar"><button class="plain accent" data-account="'+c.id+'">'+esc(c.name)+'</button><button data-edit="'+c.id+'">Editar</button></div><p>'+c.keys.length+' conta(s) · Meta mensal '+esc(c.currency)+' '+fmt(c.goal)+'</p><p>'+esc(c.note)+'</p></div>').join(''),'<button class="primary" data-edit="">Novo cliente</button>')+
+    ['Meta','Google'].filter(k=>!platform||platform===k).map(k=>panel(k+' Ads',rows.filter(a=>a.platform===k).sort((a,b)=>a.name.localeCompare(b.name,'pt-BR')).map(a=>'<div class="notice"><button class="plain" data-account="'+esc(a.key)+'">'+esc(a.name)+' · '+a.platform+'</button><p>'+esc(owner(a)?.name||'Sem vínculo')+' · '+(a.active?'Ativa':a.blocked?'Revisar status':'Status indisponível')+' · '+money(amount(a))+'</p></div>').join('')||'<p>Sem contas neste filtro.</p>')).join('');
 }
 function edit(id){
   const c=clients.find(x=>x.id===id)||{keys:[],currency};
@@ -271,6 +319,31 @@ function edit(id){
     editor.close();client='';sync();toast(vault?'Cliente salvo neste navegador':'Cliente salvo nesta aba');
   };
 }
+function editOps(a,plan){
+  if(!a)return;
+  const item=records[a.key]||{};
+  editor.innerHTML='<form class="stack"><h2 id="editTitle">'+(plan?'Plano de investimento':'Registrar teste')+'</h2>'+
+    (plan?planForm(a,item,day):testForm(a))+'<small role="status">'+(vault?'Dados criptografados neste navegador.':'Temporário. Os dados serão perdidos ao recarregar.')+'</small><div class="bar"><button type="button" id="cancel">Cancelar</button><button class="primary">Salvar</button></div></form>';
+  const form=editor.querySelector('form'),status=form.querySelector('small[role]');
+  if(plan)planFields(form);
+  editor.showModal();
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const t=Object.fromEntries(new FormData(form));
+    if(!plan&&!study(t)){status.textContent='Confira as datas e se os convertidos não excedem os expostos.';return}
+    const next={...records,[a.key]:{...item,...(plan?{plan:t}:{tests:[t,...(item.tests||[])]})}};
+    const button=form.querySelector('.primary');
+    if(vault){
+      button.disabled=true;
+      try{
+        const result=await api('seal',{payload:{version:3,accounts:next}});
+        if(!result.payload||localStorage.getItem(opsKey)!==stored||!editor.open||!form.isConnected)throw Error();
+        localStorage.setItem(opsKey,result.payload);stored=result.payload;
+      }catch{button.disabled=false;status.textContent='Falha ao salvar. Confira se houve edição em outra aba.';return}
+    }
+    records=next;editor.close();sync();toast(vault?'Salvo neste navegador.':'Salvo temporariamente nesta aba.');
+  };
+}
 function finance(rows){
   const monthly=mode==='month'||mode==='last';
   const days=+p[2].slice(-2),length=new Date(Date.UTC(+day.slice(0,4),+day.slice(5,7),0)).getUTCDate();
@@ -296,7 +369,7 @@ function reports(rows){
   reportGroups=buildGroups(rows);
   const items=reportGroups.flatMap(g=>g.items);
   report=compose(reportGroups,p,currency);
-  if(!report)return panel('Mensagem para WhatsApp','<p>Sem campanhas com entrega informada neste período. Tente outra semana ou plataforma.</p>');
+  if(!report)return reportPanel(rows,currency)+panel('Mensagem para WhatsApp','<p>Sem campanhas com entrega informada neste período. Tente outra semana ou plataforma.</p>');
   const options=reportGroups.map((g,i)=>g.items.length?'<h3>'+esc(g.name)+' · '+g.platform+' Ads</h3>'+
     g.items.map((c,j)=>{
       const suffix=i+'-'+j;
@@ -320,7 +393,7 @@ function reports(rows){
     notes.push('Google · Confira a ação do botão de WhatsApp. Conversões gerais não entram na taxa de WhatsApp.');
   if(items.some(c=>c.platform==='Meta'&&(c.values.visits==null||c.values.follows==null)))
     notes.push('Instagram · A taxa aparece quando a Meta informa quantos seguidores vieram dos anúncios e há pelo menos uma visita ao perfil.');
-  return panel('Mensagem para WhatsApp','<div class="stack"><p>'+esc(name(rows[0]))+' · '+items.length+' campanha'+(items.length===1?'':'s')+' · Revise antes de compartilhar.</p>'+
+  return reportPanel(rows,currency)+panel('Mensagem para WhatsApp','<div class="stack"><p>'+esc(name(rows[0]))+' · '+items.length+' campanha'+(items.length===1?'':'s')+' · Revise antes de compartilhar.</p>'+
     '<details class="report-settings"><summary>Conferir Instagram, WhatsApp e resultados por campanha</summary><div class="stack"><p>Confira a métrica principal e use apenas os eventos da campanha neste período. Valores manuais valem para esta mensagem e são descartados ao atualizar ou trocar filtros. Deixe em branco o que não estiver disponível.</p>'+options+
     '<button type="button" id="regenerate">Gerar novamente e substituir o texto</button></div></details>'+
     '<textarea id="message" aria-label="Relatório editável" rows="18"></textarea><div class="row"><button id="copy" class="primary">Copiar para WhatsApp</button><button id="export">Exportar TXT</button><button id="ai">Resumo com IA local</button></div>'+
@@ -342,6 +415,21 @@ document.addEventListener('click',async e=>{
   const b=e.target.closest('button');
   if(!b){if(mobile.matches&&!compact&&!e.target.closest('aside')){compact=true;app.className='compact'}return}
   const d=b.dataset;
+  if('platform'in d){
+    platform=d.platform;level='campaign';search='';
+    if(client&&!filtered().length)client='';
+    return sync();
+  }
+  if(d.plan||d.study)return editOps(filtered().find(a=>a.key===(d.plan||d.study)),!!d.plan);
+  if(b.id==='schedule'){
+    if(client||platform||warnings.length||accounts.some(a=>a.currency!==currency&&records[a.key]?.plan))return toast('Para sincronizar, consulte todas as contas e plataformas.');
+    if(!vault)return toast('O armazenamento seguro está indisponível.');
+    if(!dates.length&&!confirm('Limpar os lembretes desta extensão?'))return;
+    const timeout=setTimeout(()=>toast('Instale a extensão e recarregue o painel.'),2500);
+    document.addEventListener('fc-saved',()=>{clearTimeout(timeout);toast('Lembretes sincronizados no Chrome.')},{once:true});
+    document.dispatchEvent(new CustomEvent('fc-schedule',{detail:JSON.stringify(dates)}));
+    return;
+  }
   if(b.id==='menu'){compact=!compact;app.className=compact?'compact':'';b.setAttribute('aria-expanded',!compact);if(!compact&&mobile.matches)$('nav button').focus();return}
   if(b.id==='theme'){document.documentElement.classList.toggle('light');return}
   if(b.id==='cancel')return editor.close();
@@ -379,7 +467,7 @@ document.addEventListener('click',async e=>{
   if(d.sort){dir=sort===d.sort?-dir:-1;sort=d.sort;return fill()}
   if('month'in d)mode='month';
   else if(d.account){client=d.account;page=page===3?0:3}
-  else if(d.page!=null){page=+d.page;if(page===2)mode='month';if(page===5)mode='friday'}
+  else if(d.page!=null){page=+d.page;if(page===2)mode=day.endsWith('-01')?'7':'month';if(page===5)mode='friday'}
   else return;
   if(mobile.matches)compact=true;
   search='';sync();
@@ -388,6 +476,11 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&mobile.matches&&!co
 document.addEventListener('input',e=>{if(e.target.id==='search'){search=e.target.value;fill()}});
 document.addEventListener('change',e=>{
   const v=e.target.value;
+  if(e.target.dataset?.goal){
+    const a=filtered().find(a=>a.key===e.target.dataset.goal);
+    $('#creative').innerHTML=creativeView(a,a.creatives,v);
+    $('#creative select').focus();return;
+  }
   switch(e.target.id){
     case 'client':client=v;
       if(page===5){

@@ -14,10 +14,11 @@ export function portfolio(action,payload) {
     const plain=Buffer.concat([cipher.update(buf.subarray(28)),cipher.final()]);
     return {enabled:true,clients:JSON.parse(plain.toString())};
   }
-  if(!Array.isArray(payload)||payload.some(c=>!c||!Array.isArray(c.keys)||
+  const ops=payload?.version===3&&payload.accounts&&typeof payload.accounts==='object'&&!Array.isArray(payload.accounts);
+  if(!ops&&(!Array.isArray(payload)||payload.some(c=>!c||!Array.isArray(c.keys)||
     !c.keys.every(k=>typeof k==='string')||!/^[-a-f0-9]{36}$/.test(c.id)||
     !['name','currency','note'].every(k=>typeof c[k]==='string')||
-    !(c.goal===null||Number.isFinite(c.goal)&&c.goal>=0)))throw Error();
+    !(c.goal===null||Number.isFinite(c.goal)&&c.goal>=0))))throw Error();
   const data=Buffer.from(JSON.stringify(payload));
   if(data.length>360000)throw Error();
   const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv);

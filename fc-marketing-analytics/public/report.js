@@ -1,3 +1,5 @@
+import {aggregateMetrics,extract} from './analysis.js';
+import {funnelText} from './trends.js';
 import {metrics,num,ratio,shift} from './model.js';
 
 export function friday(day){
@@ -50,7 +52,7 @@ export function campaign(raw,platform){
     follows:num(raw.instagram_profile_follow),clicks:m.clicks
   }:{whatsapp:num(actions.find(a=>a.id===actionId)?.count),links:num(raw.urlClicks),clicks:m.clicks,conversions:m.conversions};
   const id=meta?raw.campaign_id:raw.campaign?.id;
-  return {...m,actions,actionId,channel:channels[raw.campaign?.advertisingChannelType]||'',id:id==null?'':String(id),platform,values,name:clean(m.name)||'Campanha '+(id??'sem nome')};
+  return {...m,events:aggregateMetrics([extract(raw,platform)]),actions,actionId,channel:channels[raw.campaign?.advertisingChannelType]||'',id:id==null?'':String(id),platform,values,name:clean(m.name)||'Campanha '+(id??'sem nome')};
 }
 
 export function buildGroups(accounts){
@@ -107,7 +109,7 @@ function block(c,currency){
   if(c.reach!=null)lines.push('➡️ *Alcance:* '+number(c.reach));
   if(c.impressions!=null)lines.push('➡️ *Impressões:* '+number(c.impressions));
   if(c.spend!=null)lines.push('','✅ *Valor investido:* '+cash(c.spend,currency));
-  return lines.join('\n');
+  return lines.join('\n')+funnelText(c);
 }
 
 function summary(items,p,currency){

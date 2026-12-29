@@ -1,1 +1,2 @@
-{"name":"fc-marketing-analytics","version":"0.3.1","private":true,"type":"module","engines":{"node":">=22"},"scripts":{"test":"node --test","build":"node --test && node scripts/smoke.js"},"dependencies":{"@vercel/oidc":"6.0.8"}}
+{"name":"fc-marketing-analytics","version":"0.3.1","private":true,"type":"module","engines":{"node":">=22"},"scripts":{"test":"node --test","build":"node --test && node scripts/package-extension.js && node scripts/smoke.js"},"dependencies":{"@vercel/oidc":"6.0.8"}}
+
