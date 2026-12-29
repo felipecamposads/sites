@@ -80,12 +80,32 @@ label{display:grid;gap:5px}input[type=checkbox]{min-height:18px;width:18px;accen
 .rateTiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:10px}
 .rateTiles>div{background:var(--soft);border-radius:10px;padding:13px}
 .rateTiles strong{display:block;font-size:1.18rem;letter-spacing:-.03em;overflow-wrap:anywhere}
-.step{display:grid;align-items:center;grid-template-columns:min(38%,180px) 1fr minmax(52px,auto);gap:12px}
-.step svg{width:100%;height:13px}.step strong{text-align:right}
 .daily svg,.daily input,.notice progress{width:100%;accent-color:var(--accent)}
 .daily svg{max-height:300px}.daily text{text-anchor:middle;fill:var(--dim);font-size:14px}
 .daily circle,.daily .on text{fill:var(--accent)}.daily .on circle{stroke:var(--text);stroke-width:3px}
 .daily output{display:block;font-weight:600;font-size:1.1rem}
 summary{cursor:pointer;color:var(--accent)}details[open]>summary{margin-bottom:12px}
 .panel,.bar>*{overflow-wrap:anywhere;min-width:0}.notice progress{display:block;margin:10px 0}
-@media(max-width:650px){.segmented{width:100%}.segmented button{flex:auto;padding:6px 4px}.daily text{font-size:19px}.daily .dv{display:none}.step{gap:8px}.rateTiles{grid-template-columns:repeat(2,minmax(0,1fr))}.rateTiles strong{font-size:1rem}}
+@media(max-width:650px){.segmented{width:100%}.segmented button{flex:auto;padding:6px 4px}.daily text{font-size:19px}.daily .dv{display:none}.rateTiles{grid-template-columns:repeat(2,minmax(0,1fr))}.rateTiles strong{font-size:1rem}}
+.funnel{display:grid;gap:4px;max-width:1040px;width:100%;margin:auto}
+.funnelRow{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) 94px;gap:clamp(10px,3vw,42px);align-items:center}
+.funnelRow:first-child{padding-bottom:6px}
+.funnelRow>small:first-child{text-align:center}
+.funnelRow>:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.funnelBand{position:relative;height:54px;display:grid;place-items:center;color:var(--ink)}
+.funnelBand svg{position:absolute;width:100%;height:100%;fill:var(--alt)}
+.funnelBand b{position:relative;font-size:16px;letter-spacing:-.02em}
+.funnelRow:nth-child(3) svg{fill:color-mix(in srgb,var(--alt),var(--accent) 20%)}
+.funnelRow:nth-child(4) svg{fill:color-mix(in srgb,var(--alt),var(--accent) 40%)}
+.funnelRow:nth-child(5) svg{fill:color-mix(in srgb,var(--alt),var(--accent) 60%)}
+.funnelRow:nth-child(6) svg{fill:color-mix(in srgb,var(--alt),var(--accent) 80%)}
+.funnelRow:last-child svg{fill:var(--accent)}
+.funnel .missing .funnelBand svg{fill:var(--soft)}
+.funnel .missing .funnelBand{color:var(--dim)}
+.funnelLabel{font-weight:600}.funnelLabel small{display:block;font-weight:400}
+.funnelRow strong{font-size:16px}
+@media(max-width:720px){
+ .funnelRow{grid-template-columns:32% minmax(0,1fr) 62px;gap:7px;font-size:13px;line-height:1.25}
+ .funnelBand{height:68px}.funnelBand b{font-size:12px;padding:2px 4px;border-radius:5px;background:var(--panel);color:var(--text)}
+ .funnelLabel small{font-size:11px;margin-top:4px}.funnelRow strong{font-size:13px}
+}

@@ -59,3 +59,19 @@ test('planos e aprendizados são cifrados como a carteira',()=>{
  const {payload}=portfolio('seal',obj);assert.ok(!payload.includes('confidencial'));
  assert.deepEqual(portfolio('open',payload).clients,obj);
 });
+import {funnel} from '../public/trends.js';
+test('funil de seis etapas, sem duplicar ViewContent, e atalho carrinho para pagamento',()=>{
+ const events=aggregateMetrics([extract({actions:actions({page_view:1000,landing_page_view:200,view_content:900,'offsite_conversion.fb_pixel_view_content':800,omni_view_content:900,add_to_cart:400,initiate_checkout:100,add_payment_info:80,purchase:40})})]);
+ assert.deepEqual([events.pageContentRate,events.contentCartRate,events.cartCheckoutRate,events.checkoutPaymentRate,events.paymentBuyRate,events.cartPaymentRate],[80,50,25,80,50,20]);
+ assert.match(funnelText({events}),/Carrinho → pagamento: 20%/);
+ assert.match(funnelText({events}),/PageView → conteúdo: 80%/);
+ assert.doesNotMatch(funnel(events),/Destino → conteúdo/);
+ assert.equal(funnel(events).match(/<svg/g).length,6);
+});
+test('taxas de eventos acima de 100% e falta de base',()=>{
+ const x=aggregateMetrics([{landing:10,content:20,cart:0,checkout:2,payment:0}]);
+ assert.equal(x.pageContentRate,null);assert.equal(x.landingContentRate,200);
+ assert.equal(x.cartPaymentRate,null);assert.equal(x.checkoutPaymentRate,0);
+ assert.match(funnel(x),/200%/);assert.match(funnel(x),/vários eventos/);
+ assert.doesNotMatch(funnelText({events:x}),/PageView → conteúdo|Carrinho → pagamento/);
+});

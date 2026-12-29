@@ -2,7 +2,7 @@ import {num,ratio,metrics,shift,total,sum} from './model.js';
 
 export const dayCount=(a,b)=>Math.round((Date.parse(b)-Date.parse(a))/86400000)+1;
 export const shortDate=d=>d.slice(8)+'/'+d.slice(5,7);
-export const stageNames={page:'PageView',landing:'Página de destino',cart:'Adição ao carrinho',checkout:'Início do checkout',payment:'Dados de pagamento',buys:'Compras'};
+export const stageNames={page:'PageView',landing:'Página de destino',content:'Visualização de conteúdo',cart:'Adição ao carrinho',checkout:'Início do checkout',payment:'Dados de pagamento',buys:'Compras'};
 export function extract(row,platform='Meta'){
   const x=metrics(row,platform);
   function pick(...types){
@@ -14,20 +14,31 @@ export function extract(row,platform='Meta'){
   }
   return {...x,page:pick('offsite_conversion.fb_pixel_page_view','page_view'),
     landing:pick('landing_page_view','omni_landing_page_view'),
+    content:pick('offsite_conversion.fb_pixel_view_content','view_content','omni_view_content'),
     cart:pick('offsite_conversion.fb_pixel_add_to_cart','add_to_cart','omni_add_to_cart'),
     checkout:pick('offsite_conversion.fb_pixel_initiate_checkout','initiate_checkout','omni_initiated_checkout'),
     payment:pick('offsite_conversion.fb_pixel_add_payment_info','add_payment_info'),
     buys:pick('offsite_conversion.fb_pixel_purchase','purchase','omni_purchase'),
     messages:pick('onsite_conversion.messaging_conversation_started_7d')};
 }
+export const transitions={
+  pageContentRate:['page','content','PageView → conteúdo'],
+  landingContentRate:['landing','content','Destino → conteúdo'],
+  contentCartRate:['content','cart','Conteúdo → carrinho'],
+  cartCheckoutRate:['cart','checkout','Carrinho → checkout'],
+  checkoutPaymentRate:['checkout','payment','Checkout → pagamento'],
+  paymentBuyRate:['payment','buys','Pagamento → compra'],
+  cartPaymentRate:['cart','payment','Carrinho → pagamento']
+};
 export function aggregateMetrics(rows){
   const x=total(rows);
   for(const k of [...Object.keys(stageNames),'messages'])x[k]=sum(rows,k);
+  for(const [key,[from,to]] of Object.entries(transitions))x[key]=ratio(x[to],x[from],100);
   return {...x,cpp:ratio(x.spend,x.buys),cartRate:ratio(x.buys,x.cart,100),
     pageRate:ratio(x.buys,x.page,100),landingRate:ratio(x.buys,x.landing,100)};
 }
 export function conversionAccount(a,x){
-  return a.platform==='Meta'&&(/yellow\s*box|festa\s*da\s*lil|r[eé]veillon/i.test(a.name)||['cart','checkout','payment','buys'].some(k=>x?.[k]!=null));
+  return a.platform==='Meta'&&(/yellow\s*box|festa\s*da\s*lil|r[eé]veillon/i.test(a.name)||['content','cart','checkout','payment','buys'].some(k=>x?.[k]!=null));
 }
 export function windowFor(plan,today){
   const week=plan.frequency==='week',wd=new Date(today).getUTCDay();

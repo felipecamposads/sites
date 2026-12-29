@@ -1,24 +1,47 @@
-import {stageNames,conversionAccount,aggregateMetrics,extract,analyze,shortDate,delta} from './analysis.js';
+import {stageNames,transitions,conversionAccount,aggregateMetrics,extract,analyze,shortDate,delta} from './analysis.js';
 import {shift,ratio} from './model.js';
 
-const titles={...stageNames,spend:'Investimento',cpp:'Custo por compra',leads:'Leads',messages:'Conversas',cpl:'CPL',ctr:'CTR',cpc:'CPC',clicks:'Cliques',conversions:'Conversões',cpa:'CPA',pageRate:'PageView → compra',landingRate:'Destino → compra',cartRate:'Carrinho → compra'};
+const rateNames=Object.fromEntries(Object.entries(transitions).map(([k,v])=>[k,v[2]]));
+const titles={...stageNames,...rateNames,spend:'Investimento',cpp:'Custo por compra',leads:'Leads',messages:'Conversas',cpl:'CPL',ctr:'CTR',cpc:'CPC',clicks:'Cliques',conversions:'Conversões',cpa:'CPA',pageRate:'PageView → compra',landingRate:'Destino → compra',cartRate:'Carrinho → compra'};
 const format=(n,k)=>n==null?'—':n.toLocaleString('pt-BR',{maximumFractionDigits:2,...(['cpp','spend','cpc','cpl','cpa'].includes(k)?{style:'currency',currency:unit}:{})})+(/Rate$|^ctr$/.test(k)?'%':'');
 let unit='BRL';
 const arrow=x=>x==null?'—':(x>0?'+':'')+format(x,'ctr');
 const collect=(rows,platform)=>aggregateMetrics(rows.map(r=>extract(r,platform)));
+function journey(x){
+  const base=x.page!=null||x.landing==null?'page':'landing';
+  const rates=[base+'ContentRate','contentCartRate','cartCheckoutRate','checkoutPaymentRate','paymentBuyRate'];
+  return {base,steps:[base,'content','cart','checkout','payment','buys'],rates,summary:['cartPaymentRate',base+'Rate','cartRate','cpp']};
+}
 export function funnel(x){
-  const key=x.page!=null?'page':'landing';
-  const keys=[key,'cart','checkout','payment','buys'];
-  const max=Math.max(1,...keys.map(k=>x[k]??0));
-  return '<section class="panel stack"><div class="bar"><h2>Jornada de compra</h2><small>Eventos atribuídos · Meta Ads</small></div>'+
-    keys.map(k=>'<div class="step"><span>'+stageNames[k]+'</span><svg viewBox="0 0 200 12" preserveAspectRatio="none" aria-hidden="true"><rect width="200" height="12" fill="var(--soft)" rx="4"/><rect width="'+200*(x[k]??0)/max+'" height="12" rx="4" fill="'+(k==='buys'?'var(--accent)':'var(--alt)')+'"/></svg><strong>'+format(x[k],k)+'</strong></div>').join('')+
-    '<div class="rateTiles">'+[key+'Rate','cartRate','cpp'].map(k=>'<div><small>'+titles[k]+'</small><strong>'+format(x[k],k)+'</strong></div>').join('')+'</div>'+
-    '<small>'+(key==='landing'?'PageView indisponível. A primeira taxa usa visualizações da página de destino. ':'')+'Cada etapa usa um evento, sem somar aliases. São contagens atribuídas, não usuários únicos. — indica dado ausente.</small></section>';
+  const {base,steps,rates,summary}=journey(x);
+  const above=[...rates,...summary.slice(0,3)].some(k=>x[k]>100);
+  const rows=steps.map((k,i)=>{
+    const rate=rates[i-1],left=i*6,right=100-left;
+    const path='M'+left+' 0H'+right+'L'+(right-6)+' 48H'+(left+6)+'Z';
+    const shape='<svg viewBox="0 0 100 48" preserveAspectRatio="none" aria-hidden="true"><path d="'+path+'"/></svg>';
+    return '<div class="funnelRow'+(x[k]==null?' missing':'')+'"><div class="funnelBand">'+shape+'<b>'+format(x[k],k)+'</b></div>'+
+      '<div class="funnelLabel">'+stageNames[k]+'<small>'+ (i?titles[rate]:'Entrada do funil')+'</small></div>'+
+      '<strong class="'+(x[rate]>100?'warn':'')+'">'+(i?format(x[rate],rate):'')+'</strong></div>';
+  }).join('');
+  return '<section class="panel stack"><div class="bar"><h2>Jornada de compra</h2><small>Meta Ads · Eventos atribuídos</small></div>'+
+    '<div class="funnel"><div class="funnelRow"><small>Eventos</small><small>Etapa</small><small>Taxa</small></div>'+rows+'</div>'+
+    '<div class="rateTiles">'+summary.map(k=>'<div><small>'+titles[k]+'</small><strong>'+format(x[k],k)+'</strong></div>').join('')+'</div>'+
+    (above?'<p class="warn">Há mais eventos em uma etapa do que na anterior. Uma pessoa pode gerar vários eventos. Confira as repetições e a atribuição na Meta.</p>':'')+
+    '<small>'+(base==='landing'?'PageView indisponível. A entrada usa visualizações da página de destino. ':'')+
+    'ViewContent indica visualização de produto quando o evento está configurado na página do item. A largura indica a ordem das etapas. Cada taxa divide os eventos da etapa pelos da anterior. — indica dado ausente ou base zero.</small></section>';
 }
 export function funnelText(c){
   if(!c.events||!['cart','checkout','payment','buys'].some(k=>c.events[k]!=null))return '';
-  const x=c.events,base=x.page!=null?'page':'landing';
-  return ['','🛒 *Jornada de compra*',...[base,'cart','checkout','payment','buys',base+'Rate','cartRate'].filter(k=>x[k]!=null).map(k=>'➡️ '+titles[k]+': '+format(x[k],k))].join('\n');
+  const x=c.events,{steps,rates,summary}=journey(x);
+  const lines=['','🛒 *Jornada de compra*'];
+  steps.forEach((k,i)=>{
+    if(x[k]==null)return;
+    const rate=rates[i-1];
+    lines.push('➡️ '+titles[k]+': '+format(x[k],k)+(x[rate]!=null?' ('+titles[rate]+': '+format(x[rate],rate)+')':''));
+  });
+  for(const k of summary.slice(0,3))if(x[k]!=null)lines.push('✅ '+titles[k]+': '+format(x[k],k));
+  if([...rates,...summary.slice(0,3)].some(k=>x[k]>100))lines.push('As taxas comparam eventos. Uma pessoa pode realizar a mesma ação mais de uma vez.');
+  return lines.join('\n');
 }
 export function overview(rows,currency){
   unit=currency;
@@ -39,7 +62,7 @@ export function reportPanel(accounts,currency){
 }
 function comparison(el,columns,commerce){
   const [x,prior,week,month,quarter]=columns;
-  const rows=['spend','cpc','ctr','clicks',...(commerce?['buys','cpp',x.page!=null?'pageRate':'landingRate','cartRate']:['leads','cpl','messages','conversions','cpa'])];
+  const rows=['spend','cpc','ctr','clicks',...(commerce?['buys','cpp',...journey(x).rates,...journey(x).summary.slice(0,3)]:['leads','cpl','messages','conversions','cpa'])];
   const read=analyze(x,prior);
   const headline=read?titles[read.cost]+' '+arrow(read.change)+' ante o período anterior. '+(read.flag?'Variação de pelo menos 25%. Compare públicos e anúncios antes de mudar a verba.':'Variação abaixo de 25% no custo avaliado.'):'Sem volume comparável para classificar a variação de custo.';
   const notes=[week,month,quarter].map((b,i)=>{
@@ -52,7 +75,7 @@ function comparison(el,columns,commerce){
     '<small>Referências até ontem, com possível sobreposição. Compare custos e taxas entre janelas de duração diferente. CPL = gasto total ÷ leads. A regra de 25% exige 10 resultados ou 30 cliques em cada período e não é um teste estatístico. — indica base ausente ou incompleta.</small>';
 }
 function plot(el,data,commerce){
-  const available=[...(commerce?['buys','cartRate','pageRate','landingRate','cart','checkout','payment','landing','page','cpp']:['leads','messages','conversions','cpl']),'clicks','spend','ctr','cpc'].filter(k=>data.some(d=>d[k]!=null));
+  const available=[...(commerce?['buys','content',...Object.keys(rateNames),'cartRate','pageRate','landingRate','cart','checkout','payment','landing','page','cpp']:['leads','messages','conversions','cpl']),'clicks','spend','ctr','cpc'].filter(k=>data.some(d=>d[k]!=null));
   if(!available.length){el.textContent='Sem dados diários para estes dias.';return}
   el.innerHTML='<div class="bar"><h2>Evolução diária</h2><select aria-label="Métrica da evolução">'+available.map(k=>'<option value="'+k+'">'+titles[k]+'</option>').join('')+'</select></div><div class="daily"></div><small>Até 7 dias no fim do período selecionado · Passe o cursor, toque ou use as setas. Lacunas indicam dias sem informação.</small>';
   const selector=el.querySelector('select'),box=el.querySelector('.daily');
