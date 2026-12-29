@@ -119,7 +119,7 @@ export async function googleStatus(input,getOidcToken) {
 }
 
 const metrics='metrics.cost_micros, metrics.impressions, metrics.clicks, metrics.conversions, metrics.conversions_value, metrics.all_conversions';
-export async function googleInsights(input,since,until,level='account',getOidcToken) {
+export async function googleInsights(input,since,until,level='account',getOidcToken,report=false) {
   const period=range(since,until);
   if(!['account','campaign'].includes(level)) fail('Nível Google Ads inválido.');
   const c=config(getOidcToken);
@@ -127,5 +127,27 @@ export async function googleInsights(input,since,until,level='account',getOidcTo
   const fields=level==='campaign'?'campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type':'customer.id, customer.descriptive_name, customer.currency_code';
   const from=level==='campaign'?'campaign':'customer';
   const p=await search(c,account.id,"SELECT "+fields+", "+metrics+" FROM "+from+" WHERE segments.date BETWEEN '"+period.since+"' AND '"+period.until+"'");
+  if(report && level==='campaign' && !p.truncated && p.rows.length){
+    const where=" FROM campaign WHERE segments.date BETWEEN '"+period.since+"' AND '"+period.until+"'";
+    // Segmented rows are separate from spend, so costs and impressions are never duplicated.
+    const [actions,links]=await Promise.allSettled([
+      search(c,account.id,"SELECT campaign.id, segments.conversion_action, segments.conversion_action_name, metrics.all_conversions"+where),
+      search(c,account.id,"SELECT campaign.id, segments.click_type, metrics.clicks"+where+" AND segments.click_type = 'URL_CLICKS'")
+    ]);
+    const byCampaign=result=>{
+      if(result.status!=='fulfilled'||result.value.truncated)return null;
+      return Object.groupBy(result.value.rows,r=>String(r.campaign?.id));
+    };
+    const conversions=byCampaign(actions),clicks=byCampaign(links);
+    for(const row of p.rows){
+      const key=String(row.campaign?.id);
+      const values=conversions?.[key]||[];
+      row.conversionActions=conversions?values.filter(x=>x.segments?.conversionAction && x.segments.conversionActionName)
+        .map(x=>({id:x.segments.conversionAction,name:x.segments.conversionActionName,count:x.metrics?.allConversions??null})):null;
+      const urls=clicks?.[key];
+      row.urlClicks=urls?.length===1&&urls[0].segments?.clickType==='URL_CLICKS'?urls[0].metrics?.clicks??null:null;
+    }
+  }
   return {platform:'google_ads',account,period,level,rows:p.rows,truncated:p.truncated,note:'costMicros está em milionésimos da moeda da conta; conversions pode incluir diferentes ações e valores fracionários. Não confundir com leads nem somar moedas diferentes. Campos ausentes não significam zero. Investimento não é saldo disponível.'};
 }
+
