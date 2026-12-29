@@ -1,5 +1,5 @@
 import {randomBytes, createHash} from 'node:crypto';
-import {authConfig, oauthAuth} from '../lib/auth.js';
+import {webConfig,webAuth,preview} from '../lib/preview.js';
 
 const random = () => randomBytes(32).toString('base64url');
 const cookie = (name,value,ttl) =>
@@ -12,7 +12,7 @@ export function bearer(req) {
 export default async function session(req,res) {
   res.setHeader('Cache-Control','private, no-store');
   const {WEB_ORIGIN:origin, WEB_CLIENT_ID:client_id, WEB_CLIENT_SECRET:secret} = process.env;
-  const cfg = authConfig();
+  const cfg = webConfig();
   const action = req.query.action;
   const redirect = url => {res.setHeader('Location',url); return res.status(303).end()};
   if(action==='logout' && req.method==='POST' && origin && req.headers.origin===origin) {
@@ -22,7 +22,7 @@ export default async function session(req,res) {
   if(req.method!=='GET') return res.status(405).end();
   const configured=!!(cfg && client_id && origin && /^https:\/\/[a-z0-9.-]+$/.test(origin) &&
      new URL(origin).host===req.headers.host);
-  if(action==='status')return res.status(200).json({configured});
+  if(action==='status')return res.status(200).json({configured,...(preview()?{aggregate:true}:{})});
   if(!configured)return redirect('/?login=config');
   const redirect_uri = origin+'/api/session';
   try {
@@ -45,7 +45,7 @@ export default async function session(req,res) {
     });
     if(!r.ok) throw Error();
     const {access_token:token}=await r.json();
-    if(typeof token!=='string'||token.length>3800||!await oauthAuth('Bearer '+token)) throw Error();
+    if(typeof token!=='string'||token.length>3800||!await webAuth('Bearer '+token)) throw Error();
     res.setHeader('Set-Cookie',[cookie('flow','',0),cookie('session',token,3600)]);
     return redirect('/');
   } catch {return redirect('/?login=failed')}

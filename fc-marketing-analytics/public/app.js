@@ -36,6 +36,7 @@ const name=a=>owner(a)?.name||a.name;
 const filtered=()=>accounts.filter(a=>(!platform||a.platform===platform)&&(!client||owner(a)?.id===client||a.key===client)&&a.currency===currency);
 const amount=a=>a.now.spend;
 const storageKey='fc.portfolio.v1';
+let aggregate=false;
 let vault=false,loaded=false,controller;
 async function restore(signal){
   if(loaded)return;
@@ -55,7 +56,9 @@ async function sync(discover=false){
     try{
       const status=await fetch('/api/session?action=status',{signal,cache:'no-store'});
       if(!status.ok)throw Error();
-      const {configured}=await status.json();
+      const config=await status.json();
+      const {configured}=config;
+      aggregate=!!config.aggregate;
       if(g!==generation)return;
       if(!configured)return login(true);
       const data=await api('discover',{},signal);
@@ -85,14 +88,20 @@ async function sync(discover=false){
   render();
   const worker=async()=>{
     while(queue.length&&g===generation){
-      const a=queue.shift(), params={platform:a.platform,id:a.id,since:p[0],until:p[2],level:page===3?level:'daily'};
+      const a=queue.shift(), params={platform:a.platform,id:a.id,since:p[0],until:p[2],start:p[1],previousEnd:p[3]?shift(p[0],p[3]-1):shift(p[1],-1),level:page===3?level:'daily'};
       a.failed=false;a.finance=null;a.rows=[];a.now={};a.old={};
       try {
         if(page===3)params.since=p[1];
         const result=await api('metrics',params,signal);
         if(result.truncated)throw Error();
+        if(result.periods){
+          const calc=rows=>total(rows.map(x=>metrics(x,a.platform)));
+          a.old=calc(result.periods[0]);
+          a.now=calc(result.periods[1]);
+        }else{
         a.rows=result.rows.map(x=>metrics(x,a.platform));
         if(page!==3){a.now=slice(a.rows,p);a.old=slice(a.rows,p,true)}
+        }
       }catch{a.failed=true}
       if(g!==generation)return;
       if(page===2&&a.platform==='Meta')try{a.finance=await api('finance',params,signal)}catch{}
@@ -117,7 +126,7 @@ function render(){
     select('client','Cliente',choices,client)+select('platform','Plataforma',[['','Todas as plataformas'],['Meta','Meta Ads'],['Google','Google Ads']],platform)+
     select('mode','Período',[['7','Últimos 7 dias'],['30','Últimos 30 dias'],['month','Mês até ontem'],['last','Mês anterior']],mode)+
     (currencies.length>1?select('currency','Moeda',currencies.map(x=>[x,x||'Sem moeda']),currency):'')+
-    (page===3?select('level','Nível',[['campaign','Campanhas'],['adset','Conjuntos / grupos'],['ad','Anúncios']],level):'')+'</div><div class="stack"><p>'+range+' · '+esc(currency||'Moeda ausente')+'</p>'+
+    (page===3?select('level','Nível',aggregate?[['campaign','Campanhas'],...(platform==='Meta'?[['ad','Anúncios']]:[])]:[['campaign','Campanhas'],['adset','Conjuntos / grupos'],['ad','Anúncios']],level):'')+'</div><div class="stack"><p>'+range+' · '+esc(currency||'Moeda ausente')+'</p>'+
     warnings.map(x=>'<p class="warn">'+x+'. Consulte novamente.</p>').join('')+
     (busy?'<div class="panel" role="status" id="progress">Consultando contas…</div>':page===1?customers(rows):!p||!rows.length||!currency?'<p>Nenhuma conta com moeda e período disponíveis para este filtro.</p>':content(rows))+'</div></main>';
   if($('#plot'))chart(rows);
@@ -135,8 +144,17 @@ function content(rows){
   if(page===2)return partial+finance(rows);
   return partial+'<div class="kpis">'+card('Investimento',money(now.spend),change(now.spend,old.spend)+' vs. anterior')+
     ['Meta','Google'].map(k=>{const r=rows.filter(a=>a.platform===k);return card('<span class="dot '+(k==='Meta'?'accent':'alt')+'">'+k+' Ads</span>',money(total(r.map(a=>a.now)).spend),r.length+' conta(s)')}).join('')+
-    card('Contas conectadas',rows.length,rows.filter(a=>a.active).length+' ativas · '+rows.filter(a=>a.failed||a.blocked).length+' pendentes')+'</div><div class="split">'+panel('Investimento diário','<div id="plot"></div><input type="range" id="cursor" aria-label="Dia do gráfico" min="0"><output id="point"></output>','<small>Por plataforma</small>')+
+    card('Contas conectadas',rows.length,rows.filter(a=>a.active).length+' ativas · '+rows.filter(a=>a.failed||a.blocked).length+' pendentes')+'</div><div class="split">'+(aggregate?comparison(rows):panel('Investimento diário','<div id="plot"></div><input type="range" id="cursor" aria-label="Dia do gráfico" min="0"><output id="point"></output>','<small>Por plataforma</small>'))+
     panel('Atenção · '+alerts.length,list(3),'<button class="plain accent" data-page="4">Ver tudo →</button>')+'</div>'+grid()+'<small>— indica dado indisponível. Totais usam as linhas retornadas. Dias sem registros ficam em branco. CTR e CPC usam todos os cliques da plataforma.</small>';
+}
+function comparison(rows){
+  const groups=['Meta','Google'].map(k=>({k,rows:rows.filter(a=>a.platform===k)})).filter(g=>g.rows.length);
+  return panel('Investimento por período',groups.map(({k,rows})=>{
+    const a=total(rows.map(r=>r.now)).spend,b=total(rows.map(r=>r.old)).spend;
+    const max=Math.max(1,a,b);
+    const bar=(v,label)=>'<div class="bar"><small>'+label+'</small><progress aria-label="'+k+' '+label+'" max="'+max+'" value="'+(v??0)+'" '+(v==null?'hidden':'')+'></progress><strong>'+money(v)+'</strong></div>';
+    return '<div class="notice"><div class="bar"><h3>'+k+' Ads</h3><small>'+change(a,b)+'</small></div>'+bar(a,'Atual')+bar(b,'Anterior')+'</div>';
+  }).join(''),'<small>Prévia via MCP</small>');
 }
 function chart(rows){
   const days=[];
@@ -297,7 +315,7 @@ document.addEventListener('change',e=>{
   const v=e.target.value;
   switch(e.target.id){
     case 'client':client=v;break;
-    case 'platform':platform=v;break;
+    case 'platform':platform=v;if(aggregate)level='campaign';break;
     case 'currency':currency=v;client='';break;
     case 'mode':mode=v;break;
     case 'level':level=v;break;
