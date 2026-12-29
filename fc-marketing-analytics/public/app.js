@@ -1,3 +1,4 @@
+import {friday,buildGroups,compose,labels} from './report.js';
 import {metrics,period,shift,slice,total,ratio,signals} from './model.js';
 const $=s=>document.querySelector(s), app=$('#app'), editor=$('#editor');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
@@ -17,7 +18,7 @@ function login(unavailable=false){
   controller?.abort();
   clearTimeout(timer);
   $('#toast').textContent='';
-  generation++; accounts=[];clients=[];report="";loaded=false;vault=false;editor.close();editor.innerHTML='';
+  generation++; accounts=[];clients=[];report="";reportGroups=[];loaded=false;vault=false;editor.close();editor.innerHTML='';
   const prompt=unavailable
     ? '<p role="status" class="notice">O login com Auth0 ainda não foi configurado neste ambiente.</p><button class="cta" id="retry">Verificar novamente</button>'
     : '<a class="cta" href="/api/session?action=login">Entrar com Auth0 '+icon(10)+'</a>';
@@ -81,7 +82,11 @@ async function sync(discover=false){
     } catch {if(g===generation)app.innerHTML='<main>Falha na conexão. <button id="retry">Tentar novamente</button></main>';return}
   }
   day=new Date().toLocaleDateString('sv-SE',{timeZone:'America/Sao_Paulo'});
-  p=period(mode,day);
+  p=mode==='friday'?friday(day):period(mode,day);
+  if(page===5){
+    report='';reportGroups=[];
+    if(!client){busy=false;render();return}
+  }
   const queue=filtered();
   if(!p||!queue.length){busy=false;render();return}
   let done=0;
@@ -91,6 +96,19 @@ async function sync(discover=false){
       const a=queue.shift(), params={platform:a.platform,id:a.id,since:p[0],until:p[2],start:p[1],previousEnd:p[3]?shift(p[0],p[3]-1):shift(p[1],-1),level:page===3?level:'daily'};
       a.failed=false;a.finance=null;a.rows=[];a.now={};a.old={};
       try {
+        if(page===5){
+          const read=async(since,until)=>{
+            const data=await api('metrics',{platform:a.platform,id:a.id,level:'campaign',since,until,report:true},signal);
+            if(data.truncated||!Array.isArray(data.rows))throw Error();
+            return data.rows;
+          };
+          const [current,previous]=await Promise.allSettled([read(p[1],p[2]),read(p[0],params.previousEnd)]);
+          if(g!==generation)return;
+          a.current=current.value||[];
+          a.previous=previous.value||[];
+          a.failed=current.status==='rejected';
+          a.missingOld=previous.status==='rejected';
+        }else{
         if(page===3)params.since=p[1];
         const result=await api('metrics',params,signal);
         if(result.truncated)throw Error();
@@ -101,6 +119,7 @@ async function sync(discover=false){
         }else{
         a.rows=result.rows.map(x=>metrics(x,a.platform));
         if(page!==3){a.now=slice(a.rows,p);a.old=slice(a.rows,p,true)}
+        }
         }
       }catch{a.failed=true}
       if(g!==generation)return;
@@ -119,16 +138,16 @@ const panel=(title,body,action='')=>'<section class="panel"><div class="bar"><h2
 function render(){
   app.className=compact?'compact':'';
   const rows=filtered(), currencies=[...new Set(accounts.map(a=>a.currency))];
-  const choices=[['','Todos os clientes'],...clients.map(c=>[c.id,c.name]),...accounts.filter(a=>!owner(a)).map(a=>[a.key,a.name+' · '+a.platform])];
+  const choices=[['',page===5?'Selecione o cliente':'Todos os clientes'],...clients.map(c=>[c.id,c.name]),...accounts.filter(a=>!owner(a)).map(a=>[a.key,a.name+' · '+a.platform])];
   const menu=titles.map((s,i)=>'<button data-page="'+i+'" title="'+s+'" aria-label="'+s+'" '+(page===i?'class="active" aria-current="page"':'')+'>'+icon(i)+'<span>'+s+'</span></button>').join('');
   const range=p?date(p[1])+' – '+date(p[2])+(page===3?'':'  ·  Comparado a '+date(p[0])+' – '+date(p[3]?shift(p[0],p[3]-1):shift(p[1],-1))):'Nenhum dia fechado neste mês.';
   app.innerHTML='<aside>'+brand+'<nav>'+menu+'</nav><footer>'+btn('theme','Alternar tema',8)+'<form method="post" action="/api/session?action=logout">'+btn('logout','Sair',9)+'</form></footer></aside><main><header class="bar"><div class="row"><button id="menu" aria-label="Alternar menu" aria-expanded="'+!compact+'">'+icon(6)+'</button><h1>'+titles[page]+'</h1></div><button class="row" id="refresh">'+icon(7)+' Atualizar</button></header><div class="filters">'+
     select('client','Cliente',choices,client)+select('platform','Plataforma',[['','Todas as plataformas'],['Meta','Meta Ads'],['Google','Google Ads']],platform)+
-    select('mode','Período',[['7','Últimos 7 dias'],['30','Últimos 30 dias'],['month','Mês até ontem'],['last','Mês anterior']],mode)+
+    select('mode','Período',[['friday','Relatório semanal · sex a qui'],['7','Últimos 7 dias'],['30','Últimos 30 dias'],['month','Mês até ontem'],['last','Mês anterior']],mode)+
     (currencies.length>1?select('currency','Moeda',currencies.map(x=>[x,x||'Sem moeda']),currency):'')+
     (page===3?select('level','Nível',aggregate?[['campaign','Campanhas'],...(platform==='Meta'?[['ad','Anúncios']]:[])]:[['campaign','Campanhas'],['adset','Conjuntos / grupos'],['ad','Anúncios']],level):'')+'</div><div class="stack"><p>'+range+' · '+esc(currency||'Moeda ausente')+'</p>'+
     warnings.map(x=>'<p class="warn">'+x+'. Consulte novamente.</p>').join('')+
-    (busy?'<div class="panel" role="status" id="progress">Consultando contas…</div>':page===1?customers(rows):!p||!rows.length||!currency?'<p>Nenhuma conta com moeda e período disponíveis para este filtro.</p>':content(rows))+'</div></main>';
+    (page===5&&!client?panel('Mensagem para WhatsApp','<p>Selecione um cliente ou uma conta para gerar o relatório. A semana fecha na quinta-feira.</p>'):busy?'<div class="panel" role="status" id="progress">Consultando contas…</div>':page===1?customers(rows):!p||!rows.length||!currency?'<p>Nenhuma conta com moeda e período disponíveis para este filtro.</p>':content(rows))+'</div></main>';
   if($('#plot'))chart(rows);
   if($('#body'))fill();
   if($('#message'))$('#message').value=report;
@@ -140,7 +159,7 @@ function content(rows){
   if(page===3)return partial+grid()+'<small>Meta usa compras para conversões e a ação lead para leads. Google usa as conversões configuradas e o valor de conversão por custo. Compare apenas objetivos equivalentes. Alcance não é somado.</small>';
   if(page===4)return panel('Prioridades · '+alerts.length,list(alerts.length))+'<small>O CPC sinaliza aumento a partir de 25% com pelo menos 30 cliques em cada período. Oportunidade quando o CTR cresce 20% ou mais sem alta de CPC e há 30 cliques atuais.</small>';
   const now=total(rows.map(a=>a.now)),old=total(rows.map(a=>a.old));
-  if(page===5)return reports(rows,now,old);
+  if(page===5)return reports(rows);
   if(page===2)return partial+finance(rows);
   return partial+'<div class="kpis">'+card('Investimento',money(now.spend),change(now.spend,old.spend)+' vs. anterior')+
     ['Meta','Google'].map(k=>{const r=rows.filter(a=>a.platform===k);return card('<span class="dot '+(k==='Meta'?'accent':'alt')+'">'+k+' Ads</span>',money(total(r.map(a=>a.now)).spend),r.length+' conta(s)')}).join('')+
@@ -268,13 +287,30 @@ function finance(rows){
       return '<div class="notice">'+esc(a.name)+' · '+a.platform+' · '+money(amount(a))+' no período<p>'+(f?'Devido '+minor(f.amount_due_minor)+' · Limite '+(f.spend_cap_minor==='0'?'sem teto informado':minor(f.spend_cap_minor))+' · Restante do limite '+minor(f.remaining_cap_minor):'Dados de cobrança indisponíveis')+'</p></div>';
     }).join(''));
 }
-function reports(rows,now,old){
-  const scope=client?name(rows[0]):'Carteira';
-  report=['*'+scope+' | '+(platform||'Mídia paga')+'*',date(p[1])+' a '+date(p[2]),'Comparação com '+date(p[0])+' a '+date(p[3]?shift(p[0],p[3]-1):shift(p[1],-1)),
-    'Investimento: '+money(now.spend)+' ('+change(now.spend,old.spend)+')','Cliques: '+fmt(now.clicks)+' · CPC: '+money(now.cpc),'CTR: '+fmt(now.ctr,'ctr'),
-    ...rows.map(a=>a.name+' · '+a.platform+': '+money(amount(a))+(a.now.leads!=null?' · Leads: '+fmt(a.now.leads):'')),
-    ...(warnings.length||rows.some(a=>a.failed)?['Atenção: consulta parcial.']:[])].join('\n');
-  return panel('Mensagem para WhatsApp','<div class="stack"><p>Revise o cliente e o texto antes de compartilhar. Nenhum envio automático.</p><textarea id="message" aria-label="Relatório editável" rows="12"></textarea><div class="row"><button id="copy" class="primary">Copiar texto</button><button id="export">Exportar TXT</button><button id="ai">Resumo com IA local</button></div><small>Requer suporte à IA local em português no navegador.</small></div>');
+let reportGroups=[];
+function reports(rows){
+  const selected=clients.find(c=>c.id===client);
+  if(!client||rows.some(a=>a.failed)||selected?.keys.some(k=>!accounts.some(a=>a.key===k)&&(!platform||k.startsWith(platform)))){
+    return panel('Relatório incompleto','<p class="warn">Não foi possível consultar todas as contas selecionadas. Confira os vínculos e clique em Atualizar.</p>');
+  }
+  reportGroups=buildGroups(rows);
+  const items=reportGroups.flatMap(g=>g.items);
+  report=compose(reportGroups,p,currency);
+  if(!report)return panel('Mensagem para WhatsApp','<p>Sem campanhas com entrega informada neste período. Tente outra semana ou plataforma.</p>');
+  const options=reportGroups.map((g,i)=>g.items.length?'<h3>'+esc(g.name)+' · '+g.platform+' Ads</h3>'+
+    g.items.map((c,j)=>'<label class="report-option"><span>'+esc(c.name)+'</span>'+
+      (c.available.length?select('result-'+i+'-'+j,'Resultado de '+c.name,c.available.map(k=>[k,labels[k][1]]),c.primary):'<small>Somente entrega</small>')+'</label>').join(''):'').join('');
+  const notes=[];
+  if(rows.some(a=>a.missingOld))notes.push('Comparação parcial. Uma consulta do período anterior falhou.');
+  if(rows.some(a=>!a.current.length))notes.push('Há conta sem campanhas retornadas para o período.');
+  if(items.some(c=>c.platform==='Meta'&&(c.values.visits==null||c.values.follows==null)))
+    notes.push('Instagram · A taxa aparece quando a Meta informa quantos seguidores vieram dos anúncios e há pelo menos uma visita ao perfil.');
+  return panel('Mensagem para WhatsApp','<div class="stack"><p>'+esc(name(rows[0]))+' · '+items.length+' campanha'+(items.length===1?'':'s')+' · Revise antes de compartilhar.</p>'+
+    '<details class="report-settings"><summary>Conferir resultados por campanha</summary><div class="stack"><p>Escolha a métrica principal antes de editar o texto. O resumo compara uma campanha pelo mesmo identificador e resultado.</p>'+options+
+    '<button type="button" id="regenerate">Gerar novamente e substituir o texto</button></div></details>'+
+    '<textarea id="message" aria-label="Relatório editável" rows="18"></textarea><div class="row"><button id="copy" class="primary">Copiar para WhatsApp</button><button id="export">Exportar TXT</button><button id="ai">Resumo com IA local</button></div>'+
+    '<small>O resumo comparativo já está incluído. A IA local é opcional. Nenhuma mensagem é enviada automaticamente.</small>'+
+    notes.map(t=>'<small>'+t+'</small>').join('')+'</div>');
 }
 async function summarize(button){
   if(!window.Summarizer)return toast('IA local indisponível neste navegador.');
@@ -296,6 +332,17 @@ document.addEventListener('click',async e=>{
   if(b.id==='cancel')return editor.close();
   if(b.id==='refresh'||b.id==='retry')return sync(true);
   if(b.id==='copy'){try{await navigator.clipboard.writeText($('#message').value);toast('Texto copiado')}catch{ $('#message').select();toast('Copie o texto selecionado')}return}
+  if(b.id==='regenerate'){
+    reportGroups.forEach((g,i)=>g.items.forEach((c,j)=>{
+      const input=$('#result-'+i+'-'+j);
+      if(input)c.primary=input.value;
+    }));
+    report=compose(reportGroups,p,currency);
+    $('#message').value=report;
+    $('#message').focus();
+    toast('Relatório atualizado');
+    return;
+  }
   if(b.id==='ai')return summarize(b);
   if(b.id==='export'){
     const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([$('#message').value],{type:'text/plain;charset=utf-8'}));a.download='fc-relatorio-'+p[2]+'-v01.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);return;
@@ -304,7 +351,7 @@ document.addEventListener('click',async e=>{
   if(d.sort){dir=sort===d.sort?-dir:-1;sort=d.sort;return fill()}
   if('month'in d)mode='month';
   else if(d.account){client=d.account;page=page===3?0:3}
-  else if(d.page!=null){page=+d.page;if(page===2)mode='month'}
+  else if(d.page!=null){page=+d.page;if(page===2)mode='month';if(page===5)mode='friday'}
   else return;
   if(mobile.matches)compact=true;
   search='';sync();
@@ -314,7 +361,14 @@ document.addEventListener('input',e=>{if(e.target.id==='search'){search=e.target
 document.addEventListener('change',e=>{
   const v=e.target.value;
   switch(e.target.id){
-    case 'client':client=v;break;
+    case 'client':client=v;
+      if(page===5){
+        const account=accounts.find(a=>a.key===v);
+        const chosen=clients.find(c=>c.id===v);
+        currency=account?.currency||chosen?.currency||currency;
+        if(account&&platform&&account.platform!==platform)platform='';
+      }
+      break;
     case 'platform':platform=v;if(aggregate)level='campaign';break;
     case 'currency':currency=v;client='';break;
     case 'mode':mode=v;break;
