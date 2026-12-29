@@ -30,14 +30,13 @@ GET /api/health é público e não mostra configurações nem dados. Nenhuma col
 balance representa valor devido. amount_spent em relação a spend_cap não é saldo pré-pago. A API pode restringir is_prepay_account a ADVERTISE/MANAGE; não escalar acesso só para isso. Valores brutos em unidades mínimas da moeda; não converta universalmente por 100. prepaid_available e recharge_required são nulos até existir fonte comprovada de saldo, nunca simular recarga.
 Insights retornam tipos de conversão e valores sem somar eventos sobrepostos; limites de paginação sinalizados. Relatório é rascunho, não envio automático.
 
-## Google Ads (MCC)
 
-1. Crie ou selecione um projeto no Google Cloud, habilite Google Ads API e solicite acesso Explorer para contas reais. Desde setembro de 2026 o acesso é vinculado ao Cloud project, sem developer token para a Google Ads API.
-2. No mesmo projeto crie uma conta de serviço dedicada, sem papéis IAM desnecessários. Na MCC autorizada, Admin > Acesso e segurança > Usuários, adicione o e-mail dessa conta de serviço com papel **Somente leitura**. Confirme esse papel antes de liberar o uso.
-3. Se sua política permitir, gere a chave JSON e insira o conteúdo integral como variável protegida `GOOGLE_SERVICE_ACCOUNT_JSON` (Secret, Production) na Vercel. Nunca cole a chave em chat, GitHub, logs ou código. Se a política bloquear chaves, não a desative; use um fluxo alternativo seguro.
-4. Configure `GOOGLE_ADS_MCC_ID` como Config (Production), com os 10 dígitos da MCC, e opcionalmente `GOOGLE_ADS_API_VERSION` (padrão v26).
-5. Após o deploy, audite com `audit_google_connection`, liste as contas via `list_google_ad_accounts` e confirme os resultados em uma conta conhecida. Nenhuma alteração é realizada no Google Ads.
-   
-A descoberta consulta os descendentes da MCC a cada solicitação. Contas fora da hierarquia são bloqueadas. O MCP só expõe operações GoogleAdsService.Search, com GAQL fixo e parâmetros validados. O OAuth usa o escopo adwords, que não é isoladamente um escopo de leitura: mantenha a conta de serviço restrita a Somente leitura na MCC. Saldo pré-pago e cobrança não estão implementados. Conversões devem ser interpretadas de acordo com as ações de conversão configuradas e os custos vêm em micros da moeda da conta. Não misture moedas ou presuma zeros em campos ausentes.
+## Google Ads (MCC) — Workload Identity Federation (sem chave privada)
 
-Referências: https://developers.google.com/google-ads/api/docs/oauth/service-accounts ; https://developers.google.com/google-ads/api/docs/api-policy/developer-token ; https://developers.google.com/google-ads/api/docs/account-management/get-account-hierarchy
+- Habilite Google Ads API, solicite acesso Explorer e crie uma conta de serviço dedicada no mesmo projeto. Na MCC, conceda a essa conta o acesso Somente leitura.
+- Habilite IAM, Security Token Service e IAM Service Account Credentials API. Preserve a política que bloqueia chaves privadas.
+- Crie um workload identity pool com provedor OIDC da Vercel, issuer de equipe, público-alvo padrão e mapeamento google.subject = assertion.sub. Restrinja a condição do provedor ao subject exato da equipe/projeto/ambiente production. Conceda roles/iam.workloadIdentityUser somente a esse principal na conta de serviço dedicada (não no projeto inteiro).
+- Configure GCP_AUDIENCE (URL https://iam.googleapis.com/projects/NUMERO/locations/global/workloadIdentityPools/POOL/providers/PROVIDER), GCP_SERVICE_ACCOUNT_EMAIL e GOOGLE_ADS_MCC_ID em Production, sem chaves privadas. Confirme que OIDC está ativado na Vercel. O backend usa o SDK oficial @vercel/oidc com audience personalizada, troca STS e IAM generateAccessToken com escopo adwords e duração curta. A autorização da MCC continua necessária.
+- Após o deploy, audite com audit_google_connection e liste as contas. Dados reais só são considerados validados após chamadas bem-sucedidas. Nenhuma mutação Google Ads é implementada; saldo e recarga não são inferidos. Os custos são retornados em micros da moeda da conta; não misture moedas ou presuma zeros em campos ausentes.
+
+Referências: https://vercel.com/docs/oidc/gcp ; https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-other-providers ; https://developers.google.com/google-ads/api/docs/oauth/service-accounts

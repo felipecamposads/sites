@@ -1,11 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
 import { googleAccounts, googleAudit, googleInsights, googleStatus, normalizeGoogleId } from '../lib/google.js';
 import { tools, call } from '../lib/tools.js';
 
 test('Google Ads exige configuração e valida IDs',async()=>{
-  delete process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
+  delete process.env.GCP_AUDIENCE;
   delete process.env.GOOGLE_ADS_MCC_ID;
   await assert.rejects(googleAccounts(),/não configurado/);
   assert.equal(normalizeGoogleId('123-456-7890'),'1234567890');
@@ -13,9 +12,10 @@ test('Google Ads exige configuração e valida IDs',async()=>{
 });
 
 test('Google Ads: OAuth, paginação, isolamento MCC e insights exclusivamente Search', async t=>{
-  const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048,privateKeyEncoding:{type:'pkcs8',format:'pem'},publicKeyEncoding:{type:'spki',format:'pem'}});
   const mcc='1234567890',client='2345678901',second='3456789012';
-  const env={GOOGLE_SERVICE_ACCOUNT_JSON:JSON.stringify({type:'service_account',client_email:'mock@test.iam.gserviceaccount.com',private_key:privateKey}),GOOGLE_ADS_MCC_ID:mcc};
+  const audience='https://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/mock/providers/mock';
+  const env={GCP_AUDIENCE:audience,GCP_SERVICE_ACCOUNT_EMAIL:'mock@test.iam.gserviceaccount.com',GOOGLE_ADS_MCC_ID:mcc};
+  const oidc=async aud=>{assert.equal(aud,audience);return 'mock-oidc';};
   const old=Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]]));
   Object.assign(process.env,env);
   const fetchBefore=global.fetch;
@@ -25,12 +25,17 @@ test('Google Ads: OAuth, paginação, isolamento MCC e insights exclusivamente S
     requests.push(String(url));
     assert.equal(opts.method,'POST');
     assert.equal(opts.redirect,'error');
-    if(url==='https://oauth2.googleapis.com/token'){
-      assert.equal(opts.body.get('grant_type'),'urn:ietf:params:oauth:grant-type:jwt-bearer');
-      const claims=JSON.parse(Buffer.from(opts.body.get('assertion').split('.')[1],'base64url'));
-      assert.equal(claims.scope,'https://www.googleapis.com/auth/adwords');
-      assert.equal(claims.aud,url);
-      return Response.json({access_token:'mock',expires_in:3600});
+    if(url==='https://sts.googleapis.com/v1/token'){
+      assert.equal(opts.body.get('grant_type'),'urn:ietf:params:oauth:grant-type:token-exchange');
+      assert.equal(opts.body.get('audience'),audience.replace('https:',''));
+      assert.equal(opts.body.get('subject_token'),'mock-oidc');
+      return Response.json({access_token:'mock-sts'});
+    }
+    if(url.startsWith('https://iamcredentials.googleapis.com/')){
+      assert.equal(opts.headers.Authorization,'Bearer mock-sts');
+      assert.ok(url.endsWith('mock%40test.iam.gserviceaccount.com:generateAccessToken'));
+      assert.deepEqual(JSON.parse(opts.body),{scope:['https://www.googleapis.com/auth/adwords'],lifetime:'900s'});
+      return Response.json({accessToken:'mock'});
     }
     assert.equal(opts.headers['login-customer-id'],mcc);
     assert.equal(opts.headers.Authorization,'Bearer mock');
@@ -44,18 +49,19 @@ test('Google Ads: OAuth, paginação, isolamento MCC e insights exclusivamente S
     assert.match(query,/segments.date BETWEEN '2026-12-01' AND '2026-12-07'/);
     return Response.json({results:[{metrics:{costMicros:'1230000',conversions:1.5}}]});
   };
-  const listed=await googleAccounts();
+  const listed=await googleAccounts(oidc);
   assert.deepEqual(listed.accounts.map(a=>a.id),[client,second]);
   assert.equal(listed.truncated,false);
-  assert.equal((await googleAudit()).discovered_accounts,2);
-  assert.equal((await googleStatus(client)).prepaid_available,null);
-  const result=await googleInsights(client,'2026-12-01','2026-12-07');
+  assert.equal((await googleAudit(oidc)).discovered_accounts,2);
+  assert.equal((await googleStatus(client,oidc)).prepaid_available,null);
+  const result=await googleInsights(client,'2026-12-01','2026-12-07','account',oidc);
   assert.equal(result.rows[0].metrics.costMicros,'1230000');
   assert.equal(result.account.currency,'BRL');
   const start=requests.length;
-  await assert.rejects(googleInsights('9999999999','2026-12-01','2026-12-07'),/acesso bloqueado/);
-  assert.ok(requests.slice(start).every(u=>u.endsWith('/'+mcc+'/googleAds:search')));
+  await assert.rejects(googleInsights('9999999999','2026-12-01','2026-12-07','account',oidc),/acesso bloqueado/);
+  assert.ok(requests.slice(start).filter(u=>u.includes('googleads.googleapis.com')).every(u=>u.endsWith('/'+mcc+'/googleAds:search')));
   await assert.rejects(googleInsights(client,"2026-12-01' OR 1=1",'2026-12-07'),/período válido/);
+  await assert.rejects(googleAccounts(async()=>{throw new Error('secret-error');}),/OIDC Vercel indisponível/);
   assert.equal(tools.filter(x=>x.name.includes('google')).length,6);
   await assert.rejects(call('update_google_campaign',{}),/inexistente/);
 });

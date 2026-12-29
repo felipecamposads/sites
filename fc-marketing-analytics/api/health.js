@@ -1,1 +1,1 @@
-export default function handler(req,res){if(req.method!=='GET')return res.status(405).end();res.setHeader('Cache-Control','no-store');return res.json({service:'FC Marketing Analytics',status:'online',version:'0.3.0',read_only:true})}
+export default function handler(req,res){if(req.method!=='GET')return res.status(405).end();res.setHeader('Cache-Control','no-store');return res.json({service:'FC Marketing Analytics',status:'online',version:'0.3.1',read_only:true})}

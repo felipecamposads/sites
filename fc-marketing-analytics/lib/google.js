@@ -1,35 +1,26 @@
-import { createPrivateKey, sign } from 'node:crypto';
 import { SafeError, range } from './meta.js';
 
 const fail = message => { throw new SafeError(message); };
-const TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const STS_URL = 'https://sts.googleapis.com/v1/token';
 const SCOPE = 'https://www.googleapis.com/auth/adwords';
-const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+const defaultOidc = async audience => (await import('@vercel/oidc')).getVercelOidcToken({audience});
 
 export function normalizeGoogleId(value) {
   if (typeof value !== 'string' || !/^(\d{10}|\d{3}-\d{3}-\d{4})$/.test(value)) fail('ID Google Ads inválido: informe os 10 dígitos.');
   return value.replaceAll('-', '');
 }
 
-function config() {
-  const raw = process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
-  if (!raw || !process.env.GOOGLE_ADS_MCC_ID) fail('Google Ads ainda não configurado no servidor.');
-  const mcc = normalizeGoogleId(process.env.GOOGLE_ADS_MCC_ID);
-  const version = process.env.GOOGLE_ADS_API_VERSION || 'v26';
+function config(getOidcToken=defaultOidc) {
+  const {GCP_AUDIENCE:audience,GCP_SERVICE_ACCOUNT_EMAIL:email,GOOGLE_ADS_MCC_ID:mccValue}=process.env;
+  if (!audience || !email || !mccValue) fail('Google Ads ainda não configurado no servidor.');
+  if (!/^https:\/\/iam\.googleapis\.com\/projects\/\d+\/locations\/global\/workloadIdentityPools\/[a-z0-9-]+\/providers\/[a-z0-9-]+$/.test(audience) ||
+      !/^[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$/.test(email)) fail('Configuração WIF Google inválida.');
+  const mcc=normalizeGoogleId(mccValue);
+  const version=process.env.GOOGLE_ADS_API_VERSION||'v26';
   if (!/^v\d{2}$/.test(version)) fail('Versão Google Ads inválida.');
-  let credential, key;
-  try {
-    credential = JSON.parse(raw);
-    if (credential.type !== 'service_account' || typeof credential.client_email !== 'string' ||
-        !credential.client_email.endsWith('.iam.gserviceaccount.com') ||
-        typeof credential.private_key !== 'string') throw Error();
-    key = createPrivateKey(credential.private_key);
-    if (key.asymmetricKeyType !== 'rsa') throw Error();
-  } catch { fail('Credencial Google inválida. Configure o JSON da conta de serviço.'); }
-  return { mcc, version, email: credential.client_email, key };
+  return {mcc,version,audience,email,getOidcToken};
 }
 
-let cached;
 async function jsonRequest(url, options, service) {
   try {
     const response = await fetch(url, {...options, redirect:'error', signal:AbortSignal.timeout(12000)});
@@ -43,18 +34,34 @@ async function jsonRequest(url, options, service) {
   }
 }
 
-async function accessToken(c) {
-  if (cached?.email === c.email && cached.source === process.env.GOOGLE_SERVICE_ACCOUNT_JSON && cached.expires > Date.now()+60000) return cached.token;
-  const now = Math.floor(Date.now()/1000);
-  const assertion = encode({alg:'RS256',typ:'JWT'}) + '.' + encode({iss:c.email,scope:SCOPE,aud:TOKEN_URL,iat:now,exp:now+3600});
-  const jwt = assertion + '.' + sign('RSA-SHA256',Buffer.from(assertion),c.key).toString('base64url');
-  const result = await jsonRequest(TOKEN_URL,{
+async function exchange(c) {
+  let oidc;
+  try { oidc=await c.getOidcToken(c.audience); } catch { fail('OIDC Vercel indisponível; confirme a configuração do projeto.'); }
+  if(typeof oidc!=='string'||!oidc) fail('OIDC Vercel indisponível.');
+  const sts=await jsonRequest(STS_URL,{
     method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
-    body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion:jwt})
-  },'OAuth Google');
-  if (typeof result.access_token !== 'string' || !result.access_token) fail('OAuth Google não retornou token.');
-  cached = {email:c.email,source:process.env.GOOGLE_SERVICE_ACCOUNT_JSON,token:result.access_token,expires:Date.now()+Math.min(Number(result.expires_in)||0,3600)*1000};
-  return cached.token;
+    body:new URLSearchParams({
+      grant_type:'urn:ietf:params:oauth:grant-type:token-exchange',
+      audience:c.audience.replace('https:',''),
+      scope:'https://www.googleapis.com/auth/cloud-platform',
+      requested_token_type:'urn:ietf:params:oauth:token-type:access_token',
+      subject_token_type:'urn:ietf:params:oauth:token-type:jwt',
+      subject_token:oidc
+    })
+  },'Federação Google STS');
+  if(typeof sts.access_token!=='string'||!sts.access_token) fail('Federação Google não retornou token.');
+  const result=await jsonRequest('https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/'+encodeURIComponent(c.email)+':generateAccessToken',{
+    method:'POST',headers:{Authorization:'Bearer '+sts.access_token,'Content-Type':'application/json'},
+    body:JSON.stringify({scope:[SCOPE],lifetime:'900s'})
+  },'Credenciais IAM Google');
+  if(typeof result.accessToken!=='string'||!result.accessToken) fail('IAM Google não retornou token.');
+  return result.accessToken;
+}
+
+function accessToken(c) {
+  // Reuse one token only within this server-side tool call.
+  c.tokenPromise ??= exchange(c);
+  return c.tokenPromise;
 }
 
 // Somente GoogleAdsService.Search; a API usa POST para consultas GAQL de leitura.
@@ -89,12 +96,12 @@ async function discover(c) {
   return {accounts:[...new Map(accounts.map(a=>[a.id,a])).values()],truncated:data.truncated};
 }
 
-export async function googleAccounts() {
-  return {...await discover(config()),platform:'google_ads',authorization:'MCC_service_account'};
+export async function googleAccounts(getOidcToken) {
+  return {...await discover(config(getOidcToken)),platform:'google_ads',authorization:'MCC_service_account_WIF'};
 }
 
-export async function googleAudit() {
-  const r=await googleAccounts();
+export async function googleAudit(getOidcToken) {
+  const r=await googleAccounts(getOidcToken);
   return {platform:'google_ads',connected:true,discovered_accounts:r.accounts.length,truncated:r.truncated,backend_read_only:true,google_ads_role:'needs_manual_confirmation',note:'A consulta comprova acesso à hierarquia. O papel Somente leitura deve ser confirmado na MCC; o escopo OAuth adwords não distingue leitura e escrita.'};
 }
 
@@ -106,16 +113,16 @@ async function authorized(c,input) {
   return account;
 }
 
-export async function googleStatus(input) {
-  const account=await authorized(config(),input);
+export async function googleStatus(input,getOidcToken) {
+  const account=await authorized(config(getOidcToken),input);
   return {platform:'google_ads',...account,prepaid_available:null,recharge_required:null,note:'Status administrativo da conta; saldo, cobrança e necessidade de recarga não verificados.'};
 }
 
 const metrics='metrics.cost_micros, metrics.impressions, metrics.clicks, metrics.conversions, metrics.conversions_value, metrics.all_conversions';
-export async function googleInsights(input,since,until,level='account') {
+export async function googleInsights(input,since,until,level='account',getOidcToken) {
   const period=range(since,until);
   if(!['account','campaign'].includes(level)) fail('Nível Google Ads inválido.');
-  const c=config();
+  const c=config(getOidcToken);
   const account=await authorized(c,input);
   const fields=level==='campaign'?'campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type':'customer.id, customer.descriptive_name, customer.currency_code';
   const from=level==='campaign'?'campaign':'customer';
