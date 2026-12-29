@@ -16,11 +16,27 @@ export function financialView(a){const cap=moneyRaw(a.spend_cap),spent=moneyRaw(
 export async function finance(input){const id=await accountId(input);const a=await graph(id,{fields:'id,name,currency,account_status,spend_cap,amount_spent,balance'});try{const f=await graph(id,{fields:'is_prepay_account'});a.is_prepay_account=f.is_prepay_account}catch(e){if(!(e instanceof SafeError))throw e}return {id:a.id,name:a.name,...financialView(a)}}
 export function range(since,until){const valid=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x;if(!valid(since)||!valid(until)||since>until||(Date.parse(until)-Date.parse(since))/86400000>90)fail('Informe período válido de até 91 dias (YYYY-MM-DD).');return {since,until}}
 export async function insights(input,since,until,level='account',profile=false){const period=range(since,until);const id=await accountId(input);if(!['account','campaign','ad','daily','adset'].includes(level))fail('Nível inválido.');const common='account_id,account_currency,date_start,date_stop,spend,impressions,reach,clicks,inline_link_clicks,ctr,cpc,cpm,actions,cost_per_action_type,action_values,purchase_roas';const extra=level==='adset'?',campaign_id,campaign_name,adset_id,adset_name':level==='campaign'?',campaign_id,campaign_name':level==='ad'?',campaign_id,campaign_name,ad_id,ad_name':'';const read=fields=>pages(id+'/insights',{fields,...(level==='daily'?{level:'account',time_increment:1}:{level}),time_range:JSON.stringify(period)});
-let p;
-if(profile&&level==='campaign'){
-  try{p=await read(common+extra+',instagram_profile_visits,instagram_profile_follow')}
-  catch(error){if(!(error instanceof SafeError)||!error.message.includes('código 100,'))throw error}
-}
-p??=await read(common+extra);
+const p=profile&&level==='campaign'?await profileRead(read,common+extra):await read(common+extra);
 return {period,level,rows:p.rows,truncated:p.truncated,note:'Métricas da Meta; diferencie tipos de actions. Não some conversões sobrepostas nem moedas diferentes. Ausente não significa zero.'}}
 export async function status(input){const id=await accountId(input);return graph(id,{fields:'id,name,currency,account_status,disable_reason,timezone_name'})}
+
+async function profileRead(read,base){
+  const visits='instagram_profile_visits',follows='instagram_profile_follow';
+  try{return await read(base+','+visits+','+follows)}
+  catch(e){
+    if(!(e instanceof SafeError) || !e.message.includes('código 100,'))throw e;
+  }
+  // API versions can support only one field. Keep base data and distinguish missing from zero.
+  const [basic,...parts]=await Promise.all([read(base),...[visits,follows].map(async field=>{
+    try{
+      const data=await read('campaign_id,'+field);
+      if(!data.truncated)return new Map(data.rows.map(row=>[row.campaign_id,row[field]]));
+    }catch(e){if(!(e instanceof SafeError))throw e}
+    return new Map();
+  })]);
+  for(const row of basic.rows){
+    row[visits]=parts[0].get(row.campaign_id)??null;
+    row[follows]=parts[1].get(row.campaign_id)??null;
+  }
+  return basic;
+}

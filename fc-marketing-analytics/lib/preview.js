@@ -18,6 +18,10 @@ async function rpc(authorization,name,args){
     body:JSON.stringify({jsonrpc:'2.0',id:1,...request})});
   if(!r.ok)throw Error();
   const data=await r.json();
+  if(data.result?.isError && data.result.content?.[0]?.text==='Parâmetros inválidos.' && args?.report==='whatsapp'){
+    const {report,...legacy}=args;
+    return rpc(authorization,name,legacy);
+  }
   if(data.id!==1||data.jsonrpc!=='2.0'||!data.result||data.error||data.result.isError)throw Error();
   if(!name)return true;
   return JSON.parse(data.result.content[0].text);
@@ -29,7 +33,7 @@ export async function webAuth(header){
 export function previewList(header){
   return [rpc(header,'list_ad_accounts',{}),rpc(header,'list_google_ad_accounts',{})];
 }
-export async function previewRead(header,{action,id,platform,level,since,until,start,previousEnd}){
+export async function previewRead(header,{action,id,platform,level,since,until,start,previousEnd,report}){
   const meta=platform==='Meta';
   const account_id=meta?normalizeAccountId(id):normalizeGoogleId(id);
   if(action==='finance'&&meta)return rpc(header,'get_account_balance',{account_id});
@@ -46,6 +50,7 @@ export async function previewRead(header,{action,id,platform,level,since,until,s
   }
   if(level!=='campaign'&&!(level==='ad'&&meta))throw Error();
   const name=!meta?'get_google_campaign_insights':level==='ad'?'get_ad_insights':'get_campaign_insights';
-  const {rows,truncated}=await rpc(header,name,{account_id,since,until});
+  const options=report===true&&level==='campaign'?{report:'whatsapp'}:{};
+  const {rows,truncated}=await rpc(header,name,{account_id,since,until,...options});
   return {rows,truncated};
 }

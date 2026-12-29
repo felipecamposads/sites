@@ -1,4 +1,4 @@
-import {friday,buildGroups,compose,labels} from './report.js';
+import {friday,buildGroups,compose,labels,setAction} from './report.js';
 import {metrics,period,shift,slice,total,ratio,signals} from './model.js';
 const $=s=>document.querySelector(s), app=$('#app'), editor=$('#editor');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
@@ -298,15 +298,30 @@ function reports(rows){
   report=compose(reportGroups,p,currency);
   if(!report)return panel('Mensagem para WhatsApp','<p>Sem campanhas com entrega informada neste período. Tente outra semana ou plataforma.</p>');
   const options=reportGroups.map((g,i)=>g.items.length?'<h3>'+esc(g.name)+' · '+g.platform+' Ads</h3>'+
-    g.items.map((c,j)=>'<label class="report-option"><span>'+esc(c.name)+'</span>'+
-      (c.available.length?select('result-'+i+'-'+j,'Resultado de '+c.name,c.available.map(k=>[k,labels[k][1]]),c.primary):'<small>Somente entrega</small>')+'</label>').join(''):'').join('');
+    g.items.map((c,j)=>{
+      const suffix=i+'-'+j;
+      const field=(key,label,value,step='1')=>'<label>'+label+'<input autocomplete="off" inputmode="decimal" type="number" min="0" step="'+step+'" id="'+key+'-'+suffix+'" '+(value!=null?'readonly value="'+value+'"':'placeholder="Não informado"')+'></label>';
+      let controls='';
+      if(c.platform==='Google'){
+        controls='<label>Ação de clique no botão do WhatsApp'+select('wpp-'+suffix,'Ação de WhatsApp de '+c.name,
+          [['','Sem ação selecionada'],...c.actions.map(a=>[a.id,a.name+' · '+fmt(+a.count)])],c.actionId)+'</label>'+
+          field('manual','Cliques no botão se não houver ação selecionada',null,'any')+
+          '<small>'+(c.values.links!=null?'A taxa usa cliques no link.':'A taxa usa todos os cliques do anúncio porque não há contagem separada de cliques no link.')+' O CPC usa todos os cliques.</small>';
+      }else{
+        controls=(c.available.length?'<label>Resultado principal'+select('result-'+suffix,'Resultado de '+c.name,c.available.map(k=>[k,labels[k][1]]),c.primary)+'</label>':'')+
+          '<div class="profile-fields">'+field('visits','Visitas ao perfil',c.values.visits)+field('follows','Novos seguidores',c.values.follows)+'</div>';
+      }
+      return '<fieldset class="report-fields"><legend>'+esc(c.name)+'</legend>'+controls+'</fieldset>';
+    }).join(''):'').join('');
   const notes=[];
   if(rows.some(a=>a.missingOld))notes.push('Comparação parcial. Uma consulta do período anterior falhou.');
   if(rows.some(a=>!a.current.length))notes.push('Há conta sem campanhas retornadas para o período.');
+  if(items.some(c=>c.platform==='Google'&&!c.actionId))
+    notes.push('Google · Confira a ação do botão de WhatsApp. Conversões gerais não entram na taxa de WhatsApp.');
   if(items.some(c=>c.platform==='Meta'&&(c.values.visits==null||c.values.follows==null)))
     notes.push('Instagram · A taxa aparece quando a Meta informa quantos seguidores vieram dos anúncios e há pelo menos uma visita ao perfil.');
   return panel('Mensagem para WhatsApp','<div class="stack"><p>'+esc(name(rows[0]))+' · '+items.length+' campanha'+(items.length===1?'':'s')+' · Revise antes de compartilhar.</p>'+
-    '<details class="report-settings"><summary>Conferir resultados por campanha</summary><div class="stack"><p>Escolha a métrica principal antes de editar o texto. O resumo compara uma campanha pelo mesmo identificador e resultado.</p>'+options+
+    '<details class="report-settings"><summary>Conferir Instagram, WhatsApp e resultados por campanha</summary><div class="stack"><p>Confira a métrica principal e use apenas os eventos da campanha neste período. Valores manuais valem para esta mensagem e são descartados ao atualizar ou trocar filtros. Deixe em branco o que não estiver disponível.</p>'+options+
     '<button type="button" id="regenerate">Gerar novamente e substituir o texto</button></div></details>'+
     '<textarea id="message" aria-label="Relatório editável" rows="18"></textarea><div class="row"><button id="copy" class="primary">Copiar para WhatsApp</button><button id="export">Exportar TXT</button><button id="ai">Resumo com IA local</button></div>'+
     '<small>O resumo comparativo já está incluído. A IA local é opcional. Nenhuma mensagem é enviada automaticamente.</small>'+
@@ -333,9 +348,22 @@ document.addEventListener('click',async e=>{
   if(b.id==='refresh'||b.id==='retry')return sync(true);
   if(b.id==='copy'){try{await navigator.clipboard.writeText($('#message').value);toast('Texto copiado')}catch{ $('#message').select();toast('Copie o texto selecionado')}return}
   if(b.id==='regenerate'){
+    for(const field of document.querySelectorAll('.report-fields input')){
+      if(!field.reportValidity())return;
+    }
     reportGroups.forEach((g,i)=>g.items.forEach((c,j)=>{
-      const input=$('#result-'+i+'-'+j);
-      if(input)c.primary=input.value;
+      const get=key=>$('#'+key+'-'+i+'-'+j);
+      if(c.platform==='Google'){
+        setAction(c,get('wpp').value,get('manual').value);
+      }else{
+        const input=get('result');
+        for(const key of ['visits','follows']){
+          const field=get(key);
+          if(!field.readOnly)c.values[key]=field.value===''?null:field.valueAsNumber;
+        }
+        c.primary=input?.value;
+        if((!c.primary||c.primary==='clicks')&&!get('visits').readOnly&&c.values.visits!=null)c.primary='visits';
+      }
     }));
     report=compose(reportGroups,p,currency);
     $('#message').value=report;

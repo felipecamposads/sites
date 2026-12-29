@@ -12,6 +12,8 @@ export const labels={
   conversions:['conversão','conversões','conversão'],
   visits:['visita ao perfil do Instagram','visitas ao perfil do Instagram','visita'],
   follows:['novo seguidor','novos seguidores','seguidor'],
+  whatsapp:['clique no botão do WhatsApp','cliques no botão do WhatsApp','clique no botão do WhatsApp'],
+  links:['clique no link','cliques no link','clique no link'],
   clicks:['clique','cliques','clique']
 };
 const short=d=>d.slice(8)+'/'+d.slice(5,7);
@@ -20,16 +22,35 @@ const number=v=>v.toLocaleString('pt-BR',{maximumFractionDigits:2});
 const cash=(v,currency)=>v.toLocaleString('pt-BR',{style:'currency',currency}).replace(/\u00a0/g,' ');
 const result=(key,v)=>number(v)+' '+labels[key][v===1?0:1];
 
+const channels={SEARCH:'Pesquisa',DISPLAY:'Display',SHOPPING:'Shopping',VIDEO:'Vídeo',PERFORMANCE_MAX:'Performance Max',DEMAND_GEN:'Geração de demanda',MULTI_CHANNEL:'Multicanal',LOCAL:'Local',SMART:'Inteligente'};
+function actionsFor(raw){
+  const actions=Array.isArray(raw.conversionActions)?raw.conversionActions:[];
+  return actions.filter(x=>x.id&&num(x.count)!=null&&/(?:whats(?:\s*app)?|\bwpp\b|\bwsp\b|\bwa\b)/i.test(x.name.replaceAll('_',' ')));
+}
+function autoAction(actions){
+  if(actions.length!==1)return '';
+  const n=actions[0].name.normalize('NFD').replace(/\p{M}/gu,'').replaceAll('_',' ');
+  return /clique|click|botao|button|\bbtn\b/i.test(n)&&!/conversa|lead qualificado|envio|mensagem|venda|purchase|chat start/i.test(n)?actions[0].id:'';
+}
+export function setAction(c,id,manual=null){
+  const get=row=>num(row.actions.find(a=>a.id===id)?.count);
+  c.actionId=id;
+  c.values.whatsapp=id?get(c):num(manual);
+  if(c.old)c.old.values.whatsapp=id?get(c.old):null;
+  c.primary=c.values.whatsapp!=null?'whatsapp':c.values.links!=null?'links':c.clicks!=null?'clicks':'conversions';
+  if(c.values[c.primary]==null)c.primary=null;
+}
 export function campaign(raw,platform){
   const m=metrics(raw,platform),meta=platform==='Meta';
   const action=type=>num(raw.actions?.find(x=>x.action_type===type)?.value);
+  const actions=meta?[]:actionsFor(raw),actionId=autoAction(actions);
   const values=meta?{
     messages:action('onsite_conversion.messaging_conversation_started_7d'),
     leads:m.leads,sales:m.conversions,visits:num(raw.instagram_profile_visits),
     follows:num(raw.instagram_profile_follow),clicks:m.clicks
-  }:{conversions:m.conversions,clicks:m.clicks};
+  }:{whatsapp:num(actions.find(a=>a.id===actionId)?.count),links:num(raw.urlClicks),clicks:m.clicks,conversions:m.conversions};
   const id=meta?raw.campaign_id:raw.campaign?.id;
-  return {...m,id:id==null?'':String(id),platform,values,name:clean(m.name)||'Campanha '+(id??'sem nome')};
+  return {...m,actions,actionId,channel:channels[raw.campaign?.advertisingChannelType]||'',id:id==null?'':String(id),platform,values,name:clean(m.name)||'Campanha '+(id??'sem nome')};
 }
 
 export function buildGroups(accounts){
@@ -41,28 +62,50 @@ export function buildGroups(accounts){
       .map(c=>{
         const available=Object.keys(c.values).filter(k=>c.values[k]!=null);
         const primary=available.find(k=>k!=='clicks'&&c.values[k]>0)||available[0];
-        return {...c,available,primary,old:previous.get(c.id)};
+        const item={...c,available,primary,old:previous.get(c.id)};
+        if(c.platform==='Google')setAction(item,c.actionId);
+        return item;
       });
     return {platform:a.platform,name:clean(a.name),items,missingOld:a.missingOld};
   });
 }
 
+function googleBlock(c,currency){
+  const lines=['🔴 *GOOGLE ADS – '+c.name+'*',''];
+  if(c.channel)lines.push('*'+c.channel+':*');
+  const {links,clicks,whatsapp,conversions}=c.values;
+  const base=links??clicks;
+  if(base!=null)lines.push('✅ *Resultado:* '+result(links!=null?'links':'clicks',base));
+  if(c.impressions!=null)lines.push('✅ *Resultado:* '+number(c.impressions)+(c.impressions===1?' impressão':' impressões'));
+  if(c.cpc!=null)lines.push('✅ *Custo por clique:* '+cash(c.cpc,currency));
+  if(c.spend!=null)lines.push('✅ *Valor investido:* '+cash(c.spend,currency));
+  if(whatsapp!=null){
+    lines.push('','✅ *Cliques no botão do WhatsApp:* '+number(whatsapp));
+    const rate=ratio(whatsapp,base,100);
+    if(rate!=null)lines.push('✅ *Taxa de conversão '+(links!=null?'do link':'dos cliques')+' em WhatsApp:* '+number(rate)+'%');
+  }else if(conversions!=null){
+    lines.push('','✅ *Resultado:* '+result('conversions',conversions)+' no Google Ads');
+    if(c.cpa!=null)lines.push('✅ *Custo por resultado:* '+cash(c.cpa,currency)+' por conversão');
+  }
+  return lines.join('\n');
+}
 function block(c,currency){
-  const lines=[(c.platform==='Meta'?'🔵 *META ADS*':'🟢 *GOOGLE ADS*'),'📣 *Campanha:* '+c.name,''];
+  if(c.platform==='Google')return googleBlock(c,currency);
+  const lines=['🔵 *META ADS*','📣 *Campanha:* '+c.name,''];
+  const {visits,follows}=c.values;
   const k=c.primary;
-  if(k){
+  if(k&&!['visits','follows'].includes(k)){
     const count=c.values[k],cost=ratio(c.spend,count);
     lines.push('✅ *Resultado:* '+result(k,count));
     if(cost!=null)lines.push('✅ *Custo por resultado:* '+cash(cost,currency)+' por '+labels[k][2]);
   }
-  const {visits,follows}=c.values;
-  if(visits!=null&&k!=='visits')lines.push('✅ *Visitas ao perfil do Instagram:* '+number(visits));
-  if(follows!=null&&k!=='follows')lines.push('✅ *Novos seguidores:* '+number(follows));
+  if(visits!=null)lines.push('✅ *Visitas ao perfil do Instagram:* '+number(visits));
+  if(follows!=null)lines.push('✅ *Seguidores novos:* '+number(follows));
   const rate=ratio(follows,visits,100);
   if(rate!=null)lines.push('✅ *Taxa de visitas em seguidores:* '+number(rate)+'%');
+  if(c.reach!=null||c.impressions!=null)lines.push('');
   if(c.reach!=null)lines.push('➡️ *Alcance:* '+number(c.reach));
   if(c.impressions!=null)lines.push('➡️ *Impressões:* '+number(c.impressions));
-  if(c.clicks!=null&&k!=='clicks')lines.push('➡️ *Cliques:* '+number(c.clicks));
   if(c.spend!=null)lines.push('','✅ *Valor investido:* '+cash(c.spend,currency));
   return lines.join('\n');
 }
@@ -107,6 +150,7 @@ function summary(items,p,currency){
 }
 
 export function compose(groups,p,currency){
+  groups=groups.slice().sort((a,b)=>Number(a.platform==='Google')-Number(b.platform==='Google'));
   const items=groups.flatMap(g=>g.items);
   if(!items.length)return '';
   const divider='\n\n━━━━━━━━━━━━━━\n\n';
@@ -114,6 +158,7 @@ export function compose(groups,p,currency){
     const repeated=groups.filter(group=>group.platform===g.platform).length>1;
     return (repeated?'*'+g.name+'*\n':'')+block(c,currency);
   }));
-  return 'Olá, pessoal! 👋\nSegue o relatório de *'+short(p[1])+' a '+short(p[2])+'*.\n\n'+
+  const platform=new Set(items.map(c=>c.platform)).size===1?' no '+items[0].platform+' Ads':' no Meta Ads e no Google Ads';
+  return 'Olá, pessoal! Tudo bem? 👋\nSegue o relatório dos anúncios'+platform+', de *'+short(p[1])+' a '+short(p[2])+'*.\n\n'+
     '📊 *Resumo do período*\n'+summary(items,p,currency)+'\n\n'+blocks.join(divider);
 }

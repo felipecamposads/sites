@@ -30,3 +30,19 @@ test('prévia delega a autorização ao MCP e restringe leituras',async t=>{
   process.env.VERCEL_ENV='production';
   assert.equal(preview(),false);
 });
+
+test('prévia aceita o MCP antigo sem criar métricas',async t=>{
+  Object.assign(process.env,{VERCEL_ENV:'preview',WEB_ORIGIN:'https://fc-marketing-analytics-git-feat-fc-analytics-17aaf9-campos-4dad.vercel.app'});
+  const requests=[];
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    const {params}=JSON.parse(options.body);
+    requests.push(params);
+    const result=params.arguments.report?{isError:true,content:[{text:'Parâmetros inválidos.'}]}:{content:[{text:'{"rows":[{"campaign_id":"123"}]}'}]};
+    return Response.json({jsonrpc:'2.0',id:1,result});
+  });
+  const r=await previewRead('Bearer test.token.test',{platform:'Meta',id:'123456',level:'campaign',action:'metrics',report:true,since:'2026-12-11',until:'2026-12-17'});
+  assert.deepEqual(r.rows,[{campaign_id:'123'}]);
+  assert.equal(requests.length,2);
+  assert.equal(requests[0].arguments.report,'whatsapp');
+  assert.equal(requests[1].arguments.report,undefined);
+});

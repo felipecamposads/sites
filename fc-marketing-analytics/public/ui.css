@@ -68,3 +68,8 @@ label{display:grid;gap:5px}input[type=checkbox]{min-height:18px;width:18px;accen
 .report-option{grid-template-columns:minmax(0,1fr) minmax(160px,36%);align-items:center;gap:12px;overflow-wrap:anywhere}
 #message{line-height:1.6;padding:18px;min-height:320px;max-height:65vh;background:var(--bg)}
 @media(max-width:650px){.report-option{grid-template-columns:1fr}#message{padding:12px;font-size:16px}}
+.report-fields{display:grid;gap:14px;min-inline-size:0;padding:16px;margin:0;border:1px solid var(--border);border-radius:10px}
+.report-fields legend{max-width:100%;overflow-wrap:anywhere;font-weight:600}
+.report-fields label{min-width:0;grid-template-columns:minmax(0,1fr)}
+.report-fields input[readonly]{color:var(--dim);background:var(--soft)}
+.profile-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:12px}

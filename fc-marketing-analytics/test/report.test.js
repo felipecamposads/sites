@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {friday,compose,buildGroups} from '../public/report.js';
+import {friday,compose,buildGroups,setAction} from '../public/report.js';
 const p=friday('2026-12-18');
 const message=(value,spend='142.55',id='10')=>({
   campaign_name:'PROTOCOLO',campaign_id:id,spend,reach:'3200',impressions:'4600',
@@ -36,8 +36,33 @@ test('nomes idênticos com IDs distintos não geram comparação falsa',()=>{
 });
 test('Google Ads mantém frações de conversões e converte micros',()=>{
   const text=run([{campaign:{name:'Pesquisa',id:'1'},metrics:{costMicros:'15000000',conversions:2.5,clicks:30}}],[],'Google');
-  assert.match(text,/🟢 \*GOOGLE ADS/);
+  assert.match(text,/🔴 \*GOOGLE ADS/);
   assert.match(text,/2,5 conversões/);
   assert.match(text,/6,00 por conversão/);
   assert.doesNotMatch(text,/leads|seguidores/);
+});
+const google={campaign:{id:'456',name:'Família',advertisingChannelType:'SEARCH'},metrics:{costMicros:'447270000',clicks:'82',impressions:'1466',conversions:35},urlClicks:'82',conversionActions:[{id:'1',name:'Clique botão WPP',count:15},{id:'2',name:'Formulário',count:20}]};
+test('modelo de Pesquisa, taxa restrita ao botão de WhatsApp',()=>{
+ const text=run([google],[],'Google');
+ for(const x of ['👋\nSegue','🔴 *GOOGLE ADS – Família*','*Pesquisa:*','82 cliques no link','1.466 impressões','R$ 5,45','R$ 447,27','WhatsApp:* 15','18,29%'])assert.ok(text.includes(x),x);
+ assert.doesNotMatch(text,/42,68%|35 conversões|pessoas/i);
+});
+test('sem ação inequívoca não soma nem confunde mensagens com cliques',()=>{
+ const g=buildGroups([{platform:'Google',previous:[],current:[{...google,conversionActions:[...google.conversionActions,{id:'3',name:'Conversa WhatsApp',count:8}]}]}]);
+ const c=g[0].items[0];
+ assert.equal(c.values.whatsapp,null);
+ assert.doesNotMatch(compose(g,p,'BRL'),/botão do WhatsApp/);
+ setAction(c,'1');
+ assert.match(compose(g,p,'BRL'),/18,29%/);
+ setAction(c,'','0');
+ assert.match(compose(g,p,'BRL'),/WhatsApp:\* 0%/);
+ setAction(c,'','');
+ assert.equal(c.values.whatsapp,null);
+});
+test('cliques de URL indisponíveis e visitas zero não geram taxas indevidas',()=>{
+ const text=run([{...google,urlClicks:null,metrics:{...google.metrics,clicks:'0'}}],[],'Google');
+ assert.doesNotMatch(text,/Taxa de conversão|cliques no link|Infinity/);
+ const mixed=compose(buildGroups([{platform:'Google',current:[google],previous:[]},{platform:'Meta',current:[{campaign_name:'Perfil',instagram_profile_visits:100,instagram_profile_follow:10}],previous:[]}]),p,'BRL');
+ assert.ok(mixed.indexOf('🔵')<mixed.indexOf('🔴'));
+ assert.match(mixed,/seguidores:\* 10%/);
 });

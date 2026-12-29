@@ -25,7 +25,7 @@ export default async function dashboard(req,res) {
     if(action!=='metrics'||!['daily','campaign','adset','ad'].includes(level)) return res.status(400).end();
     range(since,until);
     const p=platform==='Meta'?await insights(id,since,until,level,req.body.report===true):
-      await googleInsights(id,since,until,level);
+      await googleInsights(id,since,until,level,undefined,req.body.report===true);
     return res.json({rows:p.rows,truncated:p.truncated});
   } catch {return res.status(502).json({error:'Consulta indisponível'})}
 }
