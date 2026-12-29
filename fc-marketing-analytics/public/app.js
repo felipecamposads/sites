@@ -1,0 +1,292 @@
+import {metrics,period,shift,slice,total,ratio,signals} from './model.js';
+const $=s=>document.querySelector(s), app=$('#app'), editor=$('#editor');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const titles=['Visão geral','Clientes','Financeiro','Campanhas','Inteligência','Relatórios'];
+const paths=['M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z','M15 21v-2a6 6 0 0 0-12 0v2 M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M17 4q6 4 0 7 M17 14q5 1 4 7','M21 8H4a2 2 0 0 1 0-4h14v4 M2 6v12q0 2 2 2h17V8 M21 12h-6v4h6','M3 10l14-6v16L3 14z M5 15l2 6h3l-1-5 M21 9v6','M12 2Q12 12 2 12Q12 12 12 22Q12 12 22 12Q12 12 12 2 M19 2v5 M16.5 4.5h5','M5 3h10l4 4v14H5z M9 11h6 M9 15h6','M3 4h18v16H3z M9 4v16','M20 12a8 8 0 1 1-2-5l2 2 M20 3v6h-6','M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11z','M10 4H3v16h7 M9 12h12l-5-5 M21 12l-5 5','M4 12h16m-6-6 6 6-6 6'];
+const icon=i=>'<svg width="19" height="19" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.7"><path d="'+paths[i]+'"/></svg>';
+const brand='<div class="brand"><svg class="logo" width="30" height="30" viewBox="0 0 30 30" fill="currentColor" aria-hidden="true"><path d="M0 25 10 5h7L7 25zm10 0L20 5h7L17 25zm10 0 6-12h4l-6 12z"/></svg><span>FC Analytics</span></div>';
+const btn=(id,label,i)=>'<button class="link" id="'+id+'" title="'+label+'" aria-label="'+label+'">'+icon(i)+'<span>'+label+'</span></button>';
+const mobile=matchMedia('(max-width:850px)');
+let page=0, platform='', client='', mode='7',currency='BRL',level='campaign',day,p,accounts=[],clients=[],warnings=[],generation=0,busy=false,sort='spend',dir=-1,search='',timer,report='';
+let compact=mobile.matches;
+const fmt=(v,k='')=>v==null?'—':v.toLocaleString('pt-BR',{maximumFractionDigits:2,...(['spend','cpc','cpl','cpm','cpa','money'].includes(k)?{style:'currency',currency}: {})})+(k==='ctr'?'%':k==='roas'?'×':'');
+const money=v=>fmt(v,'money'),date=d=>d.split('-').reverse().join('/');
+const change=(a,b)=>b>0&&a!=null?((a>b?'+':'')+fmt((a/b-1)*100)+'%'):'Sem base';
+function toast(t){clearTimeout(timer);$('#toast').textContent=t;timer=setTimeout(()=>$('#toast').textContent='',3800)}
+function login(){
+  generation++; accounts=[];clients=[];report="";loaded=false;vault=false;editor.close();editor.innerHTML='';
+  const reason=new URLSearchParams(location.search).get('login');
+  app.innerHTML='<main class="login"><div>'+brand+'<h1>Marketing<br>Analytics<span class="accent">.</span></h1><p>Investimento e desempenho das suas contas Meta Ads e Google Ads em um só lugar.</p><a class="cta" href="/api/session?action=login">Entrar com Auth0 '+icon(10)+'</a><br><small>'+(reason==='config'?'Login web ainda não configurado neste domínio.':reason?'Acesso não autorizado. Tente entrar novamente.':'Acesso restrito · Somente leitura')+'</small></div><svg class="art" aria-hidden="true" viewBox="0 0 480 440">'+Array.from({length:44},(_,i)=>'<path d="M10 '+(390-i*3)+' C170 '+(420-i*8)+' 260 '+(135+i*6)+' 455 '+(18+i*6)+'" stroke="currentColor" opacity="'+(.35+i/75)+'" stroke-width="2" fill="none"/>').join('')+'</svg></main>';
+}
+async function api(action,data={},signal){
+  const r=await fetch('/api/dashboard',{method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...data})});
+  if([401,403].includes(r.status)){login();throw Error()}
+  if(!r.ok)throw Error();
+  return r.json();
+}
+const owner=a=>clients.find(c=>c.keys.includes(a.key));
+const name=a=>owner(a)?.name||a.name;
+const filtered=()=>accounts.filter(a=>(!platform||a.platform===platform)&&(!client||owner(a)?.id===client||a.key===client)&&a.currency===currency);
+const amount=a=>a.now.spend;
+const storageKey='fc.portfolio.v1';
+let vault=false,loaded=false,controller;
+async function restore(signal){
+  if(loaded)return;
+  const data=await api('open',{payload:localStorage.getItem(storageKey)},signal);
+  if(signal.aborted)return;
+  vault=data.enabled;
+  clients=data.clients||[];
+  loaded=true;
+}
+async function sync(discover=false){
+  const g=++generation;
+  controller?.abort();controller=new AbortController();
+  const signal=controller.signal;
+  busy=true;
+  if(discover){
+    app.innerHTML='<main role="status">Verificando contas autorizadas…</main>';
+    try{
+      const [data]=await Promise.all([api('discover',{},signal),restore(signal).catch(()=>{if(!signal.aborted){loaded=true;toast('Carteira local indisponível. Dados temporários.')}})]);
+      if(g!==generation)return;
+      warnings=data.filter(x=>x.error||x.truncated).map(x=>x.platform+(x.error?' indisponível':' com descoberta parcial'));
+      accounts=data.flatMap(x=>(x.accounts||[]).map(a=>{
+        const status=x.platform==='Meta'?a.account_status:a.status;
+        return {key:x.platform+a.id,id:a.id,platform:x.platform,name:a.name||a.id,currency:a.currency||'',
+          active:status===1||status==='ENABLED',blocked:status!=null&&status!==1&&status!=='ENABLED',status};
+      }));
+      if(!accounts.some(a=>a.currency===currency))currency=accounts[0]?.currency||'';
+      if(client&&!clients.some(c=>c.id===client)&&!accounts.some(a=>a.key===client))client='';
+    } catch {if(g===generation)app.innerHTML='<main>Falha na conexão. <button id="retry">Tentar novamente</button></main>';return}
+  }
+  day=new Date().toLocaleDateString('sv-SE',{timeZone:'America/Sao_Paulo'});
+  p=period(mode,day);
+  const queue=filtered();
+  if(!p||!queue.length){busy=false;render();return}
+  let done=0;
+  render();
+  const worker=async()=>{
+    while(queue.length&&g===generation){
+      const a=queue.shift(), params={platform:a.platform,id:a.id,since:p[0],until:p[2],level:page===3?level:'daily'};
+      a.failed=false;a.finance=null;a.rows=[];a.now={};a.old={};
+      try {
+        if(page===3)params.since=p[1];
+        const result=await api('metrics',params,signal);
+        if(result.truncated)throw Error();
+        a.rows=result.rows.map(x=>metrics(x,a.platform));
+        if(page!==3){a.now=slice(a.rows,p);a.old=slice(a.rows,p,true)}
+      }catch{a.failed=true}
+      if(g!==generation)return;
+      if(page===2&&a.platform==='Meta')try{a.finance=await api('finance',params,signal)}catch{}
+      if(g===generation&&$('#progress'))$('#progress').textContent='Consultando contas… '+(++done)+' de '+filtered().length;
+    }
+  };
+  await Promise.all(Array.from({length:Math.min(4,queue.length)},worker));
+  if(g===generation){busy=false;render()}
+}
+function select(id,label,options,current){
+  return '<select id="'+id+'" aria-label="'+label+'">'+options.map(([k,v])=>'<option value="'+esc(k)+'" '+(current===k?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select>';
+}
+const card=(label,value,note)=>'<div><small>'+label+'</small><strong class="big">'+value+'</strong><small>'+note+'</small></div>';
+const panel=(title,body,action='')=>'<section class="panel"><div class="bar"><h2>'+title+'</h2>'+action+'</div>'+body+'</section>';
+function render(){
+  app.className=compact?'compact':'';
+  const rows=filtered(), currencies=[...new Set(accounts.map(a=>a.currency))];
+  const choices=[['','Todos os clientes'],...clients.map(c=>[c.id,c.name]),...accounts.filter(a=>!owner(a)).map(a=>[a.key,a.name+' · '+a.platform])];
+  const menu=titles.map((s,i)=>'<button data-page="'+i+'" title="'+s+'" aria-label="'+s+'" '+(page===i?'class="active" aria-current="page"':'')+'>'+icon(i)+'<span>'+s+'</span></button>').join('');
+  const range=p?date(p[1])+' – '+date(p[2])+(page===3?'':'  ·  Comparado a '+date(p[0])+' – '+date(p[3]?shift(p[0],p[3]-1):shift(p[1],-1))):'Nenhum dia fechado neste mês.';
+  app.innerHTML='<aside>'+brand+'<nav>'+menu+'</nav><footer>'+btn('theme','Alternar tema',8)+'<form method="post" action="/api/session?action=logout">'+btn('logout','Sair',9)+'</form></footer></aside><main><header class="bar"><div class="row"><button id="menu" aria-label="Alternar menu" aria-expanded="'+!compact+'">'+icon(6)+'</button><h1>'+titles[page]+'</h1></div><button class="row" id="refresh">'+icon(7)+' Atualizar</button></header><div class="filters">'+
+    select('client','Cliente',choices,client)+select('platform','Plataforma',[['','Todas as plataformas'],['Meta','Meta Ads'],['Google','Google Ads']],platform)+
+    select('mode','Período',[['7','Últimos 7 dias'],['30','Últimos 30 dias'],['month','Mês até ontem'],['last','Mês anterior']],mode)+
+    (currencies.length>1?select('currency','Moeda',currencies.map(x=>[x,x||'Sem moeda']),currency):'')+
+    (page===3?select('level','Nível',[['campaign','Campanhas'],['adset','Conjuntos / grupos'],['ad','Anúncios']],level):'')+'</div><div class="stack"><p>'+range+' · '+esc(currency||'Moeda ausente')+'</p>'+
+    warnings.map(x=>'<p class="warn">'+x+'. Consulte novamente.</p>').join('')+
+    (busy?'<div class="panel" role="status" id="progress">Consultando contas…</div>':page===1?customers(rows):!p||!rows.length||!currency?'<p>Nenhuma conta com moeda e período disponíveis para este filtro.</p>':content(rows))+'</div></main>';
+  if($('#plot'))chart(rows);
+  if($('#body'))fill();
+  if($('#message'))$('#message').value=report;
+}
+function content(rows){
+  const alerts=rows.map(a=>[a,signals(a)]).filter(x=>x[1]).sort((a,b)=>a[1][0]-b[1][0]);
+  const list=n=>alerts.slice(0,n).map(([a,[,title,tip]])=>'<div class="notice"><button class="plain" data-account="'+esc(a.key)+'">'+esc(a.name)+' · '+a.platform+'</button><p class="warn">'+title+'</p><p>'+tip+'</p></div>').join('')||'<p class="notice">Sem alertas pelas regras atuais.</p>';
+  const partial=rows.some(a=>a.failed)?'<p class="warn">Há consultas incompletas. Atualize antes de consolidar os resultados.</p>':'';
+  if(page===3)return partial+grid()+'<small>Meta usa compras para conversões e a ação lead para leads. Google usa as conversões configuradas e o valor de conversão por custo. Compare apenas objetivos equivalentes. Alcance não é somado.</small>';
+  if(page===4)return panel('Prioridades · '+alerts.length,list(alerts.length))+'<small>O CPC sinaliza aumento a partir de 25% com pelo menos 30 cliques em cada período. Oportunidade quando o CTR cresce 20% ou mais sem alta de CPC e há 30 cliques atuais.</small>';
+  const now=total(rows.map(a=>a.now)),old=total(rows.map(a=>a.old));
+  if(page===5)return reports(rows,now,old);
+  if(page===2)return partial+finance(rows);
+  return partial+'<div class="kpis">'+card('Investimento',money(now.spend),change(now.spend,old.spend)+' vs. anterior')+
+    ['Meta','Google'].map(k=>{const r=rows.filter(a=>a.platform===k);return card('<span class="dot '+(k==='Meta'?'accent':'alt')+'">'+k+' Ads</span>',money(total(r.map(a=>a.now)).spend),r.length+' conta(s)')}).join('')+
+    card('Contas conectadas',rows.length,rows.filter(a=>a.active).length+' ativas · '+rows.filter(a=>a.failed||a.blocked).length+' pendentes')+'</div><div class="split">'+panel('Investimento diário','<div id="plot"></div><input type="range" id="cursor" aria-label="Dia do gráfico" min="0"><output id="point"></output>','<small>Por plataforma</small>')+
+    panel('Atenção · '+alerts.length,list(3),'<button class="plain accent" data-page="4">Ver tudo →</button>')+'</div>'+grid()+'<small>— indica dado indisponível. Totais usam as linhas retornadas. Dias sem registros ficam em branco. CTR e CPC usam todos os cliques da plataforma.</small>';
+}
+function chart(rows){
+  const days=[];
+  for(let d=p[1];d<=p[2];d=shift(d,1)) days.push(d);
+  const series=['Meta','Google'].filter(k=>rows.some(a=>a.platform===k)).map(k=>({
+    k,color:k==='Meta'?'var(--accent)':'var(--alt)',
+    data:days.map(d=>total(rows.filter(a=>a.platform===k).map(a=>a.rows.find(x=>x.date===d)||{})).spend)
+  }));
+  const max=Math.max(1,...series.flatMap(s=>s.data));
+  const w=Math.max(220,$('#plot').clientWidth),h=+getComputedStyle(document.body).fontSize||14;
+  const x=i=>55+i*(w-78)/Math.max(1,days.length-1),y=v=>175-155*v/max;
+  let svg='<svg class="chart" role="img" aria-label="Investimento por dia. Use o seletor para ouvir valores.">';
+  for(let i=0;i<=4;i++){
+    const v=max*i/4;
+    svg+='<path stroke="var(--border)" stroke-dasharray="3 4" d="M55 '+y(v)+'H'+w+'"/><text x="0" y="'+(y(v)+4)+'">'+v.toLocaleString('pt-BR',{notation:'compact',maximumFractionDigits:1})+'</text>';
+  }
+  days.forEach((d,i)=>{if(i%Math.ceil(days.length/Math.max(2,Math.floor(w/68)))===0)svg+='<text text-anchor="middle" x="'+x(i)+'" y="201">'+date(d).slice(0,5)+'</text>'});
+  for(const s of series){
+    const line=s.data.map((v,i)=>v==null?'':(s.data[i-1]==null?'M':'L')+x(i)+' '+y(v)).join(' ');
+    svg+='<path fill="none" stroke="'+s.color+'" stroke-width="2.6" stroke-linejoin="round" d="'+line+'"/>';
+    s.data.forEach((v,i)=>{if(v!=null)svg+='<circle fill="'+s.color+'" cx="'+x(i)+'" cy="'+y(v)+'" r="3"/>'});
+  }
+  $('#plot').innerHTML=svg+'<path id="marker" stroke="var(--dim)" stroke-dasharray="4 4"/></svg>';
+  const cursor=$('#cursor');
+  cursor.max=days.length-1;
+  const show=i=>{
+    cursor.value=i;
+    $('#marker').setAttribute('d','M'+x(i)+' 12 V175');
+    $('#point').innerHTML=date(days[i]).slice(0,5)+' · '+series.map(s=>'<span class="dot '+(s.k==='Meta'?'accent':'alt')+'">'+s.k+' '+money(s.data[i])+'</span>').join(' · ');
+    cursor.setAttribute('aria-valuetext',$('#point').textContent);
+  };
+  cursor.oninput=()=>show(+cursor.value);
+  $('#plot').onpointermove=e=>show(Math.max(0,Math.min(days.length-1,Math.round((e.clientX-$('#plot').getBoundingClientRect().left-55)*(days.length-1)/(w-78)))));
+  show(days.length-1);
+}
+const cols={name:'Cliente / conta',spend:'Investimento',delta:'Variação %',impressions:'Impressões',clicks:'Cliques',ctr:'CTR',cpc:'CPC',cpm:'CPM',reach:'Alcance',conversions:'Conversões',cpa:'CPA',leads:'Leads',cpl:'CPL',roas:'ROAS'};
+const keys=()=>Object.keys(cols).filter(k=>page===3?k!=='delta':!['reach','conversions','cpa','roas'].includes(k));
+function grid(){
+  if(!keys().includes(sort))sort='spend';
+  return panel(page===3?'Desempenho por conta':'Desempenho por cliente','<div class="scroll" tabindex="0" role="region" aria-label="Tabela de desempenho"><table><thead><tr>'+keys().map(k=>'<th><button data-sort="'+k+'">'+(page===3&&k==='name'?'Nome':cols[k])+'</button></th>').join('')+'</tr></thead><tbody id="body"></tbody></table></div>','<input type="search" id="search" placeholder="Buscar…" aria-label="Buscar na tabela" value="'+esc(search)+'">');
+}
+function fill(){
+  let data=[];
+  if(page===3){
+    data=filtered().flatMap(a=>a.rows.map(r=>({...r,key:a.key,name:r.name||a.name,sub:a.name+' · '+a.platform})));
+  }else{
+    for(const [key,group] of Object.entries(Object.groupBy(filtered(),a=>owner(a)?.id||a.key))){
+      const now=total(group.map(a=>a.now)),old=total(group.map(a=>a.old));
+      const delta=ratio(now.spend,old.spend);
+      data.push({...now,key,name:name(group[0]),sub:group.map(a=>a.platform).join(' + '),delta:delta==null?null:(delta-1)*100});
+    }
+  }
+  for(const b of document.querySelectorAll('[data-sort]')){
+    const k=b.dataset.sort;
+    b.parentNode.setAttribute('aria-sort',sort!==k?'none':dir===1?'ascending':'descending');
+    b.textContent=(page===3&&k==='name'?'Nome':cols[k])+(k===sort?dir===1?' ↑':' ↓':'');
+  }
+  data=data.filter(r=>(r.name+' '+r.sub).toLowerCase().includes(search.toLowerCase()));
+  data.sort((a,b)=>a[sort]==null?b[sort]==null?0:1:b[sort]==null?-1:dir*(sort==='name'?a.name.localeCompare(b.name):a[sort]-b[sort]));
+  $('#body').innerHTML=data.map(r=>'<tr><td><button class="plain" data-account="'+esc(r.key)+'">'+esc(r.name)+'</button><br><small>'+esc(r.sub)+'</small></td>'+keys().slice(1).map(k=>'<td>'+fmt(r[k],k)+'</td>').join('')+'</tr>').join('')||'<tr><td>Nenhum resultado.</td></tr>';
+}
+function customers(rows){
+  return panel('Carteira de clientes','<p>'+(vault?'Carteira criptografada neste navegador.':'Dados temporários até sair ou recarregar.')+'</p>'+
+    clients.filter(c=>!client||c.id===client).map(c=>'<div class="notice"><div class="bar"><button class="plain accent" data-account="'+c.id+'">'+esc(c.name)+'</button><button data-edit="'+c.id+'">Editar</button></div><p>'+c.keys.length+' conta(s) · Meta mensal '+esc(c.currency)+' '+fmt(c.goal)+'</p><p>'+esc(c.note)+'</p></div>').join(''),'<button class="primary" data-edit="">Novo cliente</button>')+
+    panel('Contas descobertas',rows.map(a=>'<div class="notice"><button class="plain" data-account="'+esc(a.key)+'">'+esc(a.name)+' · '+a.platform+'</button><p>'+esc(owner(a)?.name||'Sem vínculo')+' · '+(a.active?'Ativa':a.blocked?'Revisar status':'Status indisponível')+' · '+money(amount(a))+'</p></div>').join('')||'<p>Sem contas neste filtro.</p>');
+}
+function edit(id){
+  const c=clients.find(x=>x.id===id)||{keys:[],currency};
+  editor.innerHTML='<form class="stack"><h2 id="editTitle">Dados do cliente</h2><label>Nome<input required name="name" maxlength="90" value="'+esc(c.name)+'"></label><label>Meta mensal em '+esc(c.currency)+'<input type="number" name="goal" min="0" step=".01" value="'+esc(c.goal)+'"></label><fieldset><legend>Contas disponíveis</legend>'+
+    accounts.filter(a=>a.currency===c.currency&&(!owner(a)||owner(a)===c)).map(a=>'<label class="row"><input type="checkbox" name="key" value="'+esc(a.key)+'" '+(c.keys.includes(a.key)?'checked':'')+'>'+esc(a.name)+' · '+a.platform+'</label>').join('')+'</fieldset><label>Notas estratégicas<textarea name="note" maxlength="3000">'+esc(c.note)+'</textarea></label><small>'+(vault?'Dados criptografados neste navegador.':'Salvo na memória desta aba.')+'</small><div class="bar"><button type="button" id="cancel">Cancelar</button><button class="primary">Salvar cliente</button></div></form>';
+  editor.showModal();
+  editor.querySelector('form').onsubmit=async e=>{
+    e.preventDefault();
+    const f=new FormData(e.target);
+    if(!f.get('name').trim())return;
+    const next=structuredClone(clients);
+    const item=next.find(x=>x.id===id)||{currency:c.currency};
+    Object.assign(item,{name:f.get('name').trim(),goal:f.get('goal')===''?null:+f.get('goal'),keys:f.getAll('key'),note:f.get('note')});
+    if(!id){item.id=crypto.randomUUID();next.push(item)}
+    if(vault){
+      const save=e.target.querySelector('.primary');
+      save.disabled=true;
+      try{
+        const old=localStorage.getItem(storageKey);
+        const result=await api('seal',{payload:next});
+        if(!result.payload||localStorage.getItem(storageKey)!==old)throw Error();
+        localStorage.setItem(storageKey,result.payload);
+      }catch{
+        save.disabled=false;
+        save.textContent='Erro ao salvar. Tentar novamente';
+        return;
+      }
+    }
+    clients=next;
+    editor.close();client='';sync();toast(vault?'Cliente salvo neste navegador':'Cliente salvo nesta aba');
+  };
+}
+function finance(rows){
+  const monthly=mode==='month'||mode==='last';
+  const days=+p[2].slice(-2),length=new Date(Date.UTC(+day.slice(0,4),+day.slice(5,7),0)).getUTCDate();
+  return panel('Planejado e realizado','<p>Meta mensal para todas as contas vinculadas. Projeção pela média dos dias fechados.</p>'+
+    (!monthly?'<button data-month>Ver mês até ontem</button>':'')+
+    clients.filter(c=>rows.some(a=>owner(a)===c)).map(c=>{
+      const r=rows.filter(a=>owner(a)===c);
+      const spent=r.length===c.keys.length&&monthly?total(r.map(a=>a.now)).spend:null;
+      return '<div class="notice">'+esc(c.name)+'<p>Meta '+money(c.goal)+' · Realizado '+money(spent)+' · Projeção '+money(mode==='month'&&spent!=null?spent*length/days:null)+'</p></div>';
+    }).join('')+(clients.length?'':'<p>Cadastre clientes para acompanhar metas.</p>'))+
+    panel('Cobrança e limites','<p>Saldo pré-pago e necessidade de recarga não confirmados. Valor devido não comprova atraso.</p>'+rows.map(a=>{
+      const f=a.finance;
+      const minor=v=>v==null?'—':money(Number(v)/10**new Intl.NumberFormat('pt-BR',{style:'currency',currency}).resolvedOptions().maximumFractionDigits);
+      return '<div class="notice">'+esc(a.name)+' · '+a.platform+' · '+money(amount(a))+' no período<p>'+(f?'Devido '+minor(f.amount_due_minor)+' · Limite '+(f.spend_cap_minor==='0'?'sem teto informado':minor(f.spend_cap_minor))+' · Restante do limite '+minor(f.remaining_cap_minor):'Dados de cobrança indisponíveis')+'</p></div>';
+    }).join(''));
+}
+function reports(rows,now,old){
+  const scope=client?name(rows[0]):'Carteira';
+  report=['*'+scope+' | '+(platform||'Mídia paga')+'*',date(p[1])+' a '+date(p[2]),'Comparação com '+date(p[0])+' a '+date(p[3]?shift(p[0],p[3]-1):shift(p[1],-1)),
+    'Investimento: '+money(now.spend)+' ('+change(now.spend,old.spend)+')','Cliques: '+fmt(now.clicks)+' · CPC: '+money(now.cpc),'CTR: '+fmt(now.ctr,'ctr'),
+    ...rows.map(a=>a.name+' · '+a.platform+': '+money(amount(a))+(a.now.leads!=null?' · Leads: '+fmt(a.now.leads):'')),
+    ...(warnings.length||rows.some(a=>a.failed)?['Atenção: consulta parcial.']:[])].join('\n');
+  return panel('Mensagem para WhatsApp','<div class="stack"><p>Revise o cliente e o texto antes de compartilhar. Nenhum envio automático.</p><textarea id="message" aria-label="Relatório editável" rows="12"></textarea><div class="row"><button id="copy" class="primary">Copiar texto</button><button id="export">Exportar TXT</button><button id="ai">Resumo com IA local</button></div><small>Requer suporte à IA local em português no navegador.</small></div>');
+}
+async function summarize(button){
+  if(!window.Summarizer)return toast('IA local indisponível neste navegador.');
+  const field=$('#message'),original=field.value;
+  button.disabled=true;
+  try{
+    const ai=await Summarizer.create({type:'tldr',format:'plain-text',length:'short',expectedInputLanguages:['pt'],outputLanguage:'pt'});
+    const summary=await ai.summarize(original);
+    ai.destroy();
+    if(field.value===original)field.value='Resumo para revisão\n'+summary+'\n\n'+original;
+  }catch{toast('Não foi possível gerar o resumo local.')}finally{button.disabled=false}
+}
+document.addEventListener('click',async e=>{
+  const b=e.target.closest('button');
+  if(!b){if(mobile.matches&&!compact&&!e.target.closest('aside')){compact=true;app.className='compact'}return}
+  const d=b.dataset;
+  if(b.id==='menu'){compact=!compact;app.className=compact?'compact':'';b.setAttribute('aria-expanded',!compact);if(!compact&&mobile.matches)$('nav button').focus();return}
+  if(b.id==='theme'){document.documentElement.classList.toggle('light');return}
+  if(b.id==='cancel')return editor.close();
+  if(b.id==='refresh'||b.id==='retry')return sync(true);
+  if(b.id==='copy'){try{await navigator.clipboard.writeText($('#message').value);toast('Texto copiado')}catch{ $('#message').select();toast('Copie o texto selecionado')}return}
+  if(b.id==='ai')return summarize(b);
+  if(b.id==='export'){
+    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([$('#message').value],{type:'text/plain;charset=utf-8'}));a.download='fc-relatorio-'+p[2]+'-v01.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);return;
+  }
+  if('edit'in d)return edit(d.edit);
+  if(d.sort){dir=sort===d.sort?-dir:-1;sort=d.sort;return fill()}
+  if('month'in d)mode='month';
+  else if(d.account){client=d.account;page=page===3?0:3}
+  else if(d.page!=null){page=+d.page;if(page===2)mode='month'}
+  else return;
+  if(mobile.matches)compact=true;
+  search='';sync();
+});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&mobile.matches&&!compact){compact=true;app.className='compact';$('#menu').focus()}});
+document.addEventListener('input',e=>{if(e.target.id==='search'){search=e.target.value;fill()}});
+document.addEventListener('change',e=>{
+  const v=e.target.value;
+  switch(e.target.id){
+    case 'client':client=v;break;
+    case 'platform':platform=v;break;
+    case 'currency':currency=v;client='';break;
+    case 'mode':mode=v;break;
+    case 'level':level=v;break;
+    default:return;
+  }
+  sync();
+});
+let resize;
+window.onresize=()=>{clearTimeout(resize);resize=setTimeout(()=>{if($('#plot'))chart(filtered())},120)};
+window.onpageshow=e=>{if(e.persisted)location.reload()};
+sync(true);

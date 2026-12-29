@@ -121,11 +121,16 @@ export async function googleStatus(input,getOidcToken) {
 const metrics='metrics.cost_micros, metrics.impressions, metrics.clicks, metrics.conversions, metrics.conversions_value, metrics.all_conversions';
 export async function googleInsights(input,since,until,level='account',getOidcToken) {
   const period=range(since,until);
-  if(!['account','campaign'].includes(level)) fail('Nível Google Ads inválido.');
+  if(!['account','campaign','ad','adset','daily'].includes(level)) fail('Nível Google Ads inválido.');
   const c=config(getOidcToken);
   const account=await authorized(c,input);
-  const fields=level==='campaign'?'campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type':'customer.id, customer.descriptive_name, customer.currency_code';
-  const from=level==='campaign'?'campaign':'customer';
+  const [from,fields]=({
+    account:['customer','customer.id, customer.descriptive_name, customer.currency_code'],
+    daily:['customer','segments.date'],
+    campaign:['campaign','campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type'],
+    adset:['ad_group','campaign.name, ad_group.id, ad_group.name'],
+    ad:['ad_group_ad','campaign.name, ad_group.name, ad_group_ad.ad.id, ad_group_ad.ad.name']
+  })[level];
   const p=await search(c,account.id,"SELECT "+fields+", "+metrics+" FROM "+from+" WHERE segments.date BETWEEN '"+period.since+"' AND '"+period.until+"'");
   return {platform:'google_ads',account,period,level,rows:p.rows,truncated:p.truncated,note:'costMicros está em milionésimos da moeda da conta; conversions pode incluir diferentes ações e valores fracionários. Não confundir com leads nem somar moedas diferentes. Campos ausentes não significam zero. Investimento não é saldo disponível.'};
 }
