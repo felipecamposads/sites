@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "FC Analytics • Lembretes",
+  "version": "0.3.0",
+  "description": "Relembra boletos e revisões de orçamento sincronizados no Financeiro.",
+  "permissions": [
+    "storage",
+    "alarms",
+    "notifications"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://fc-marketing-analytics-git-feat-fc-analytics-17aaf9-campos-4dad.vercel.app/*",
+        "https://fc-marketing-analytics.vercel.app/*"
+      ],
+      "js": [
+        "bridge.js"
+      ]
+    }
+  ]
+}
